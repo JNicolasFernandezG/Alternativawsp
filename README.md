@@ -4,7 +4,8 @@ Aplicación web local (sin servidor, sin Docker ni instalación) para cargar un 
 
 ## Cómo usar
 
-1. Abrí [`index.html`](index.html) con doble clic en tu navegador (Chrome, Edge, Firefox).
+1. Hacé doble clic en **`abrir_app.bat`** (levanta un servidor local en `http://127.0.0.1:4173` usando PowerShell nativo de Windows, sin instalar nada, y abre el navegador automáticamente).
+   - *(También podés abrir [`index.html`](index.html) directo con doble clic, pero con `abrir_app.bat` Chrome/Edge te permite marcar "Permitir siempre abrir WhatsApp" una sola vez para usar con RPA).*
 2. Arrastrá o seleccioná un archivo `.xlsx`, `.xls` o `.csv` que incluya las columnas **`apellido`**, **`nombre`** y **`telefono`** (sin importar el orden, las mayúsculas/tildes ni si hay otras columnas extra).
 3. La app:
    - Detecta automáticamente las 3 columnas e ignora el resto.
