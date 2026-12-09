@@ -1,0 +1,38 @@
+services:
+  alternativawsp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alternativawsp
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      # Si el Nginx del router corre en esta misma máquina, podés restringirlo a "127.0.0.1:8084:8080"
+      - "8084:8080"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 48M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s

@@ -16,10 +16,27 @@ Aplicación web local (sin servidor, sin Docker ni instalación) para cargar un 
 
 ## Estructura
 
-- `index.html` — Panel principal.
-- `styles.css` — Estilos.
+- `index.html` — Panel principal (incluye botón **Cerrar sesión** cuando se sirve con Docker/Node).
+- `login.html` y `js/login.js` — Pantalla de inicio de sesión.
+- `styles.css` — Estilos del panel y del login.
 - `js/templates.js` — 50 variantes predeterminadas (sin `{{documento}}`), renderizado y armado de `wa.me`.
 - `js/phone.js` — Normalización de números telefónicos argentinos a `549...`.
 - `js/excel.js` — Lectura de archivos Excel/CSV y detección flexible de columnas.
 - `js/app.js` — Interfaz interactiva, filtros, seguimiento Enviado/Pendiente y persistencia en `localStorage`.
 - `vendor/xlsx.full.min.js` — SheetJS incluido localmente para funcionar 100% offline.
+- `server/server.js` — Servidor Node.js sin dependencias externas con login por `.env`, cookies `HttpOnly` firmadas (HMAC-SHA256), headers de seguridad y rate limit ante intentos fallidos.
+- `Dockerfile`, `docker-compose.yml` y `.env.example` — Empaquetado en contenedor `node:22-alpine` sin root escuchando en el puerto `8084`.
+
+## Despliegue con Docker (puerto 8084)
+
+1. Copiá `.env.example` a `.env` (o editá el `.env` existente) con `AUTH_USER`, `AUTH_PASS` y un `SESSION_SECRET` aleatorio.
+2. Levantá el contenedor:
+
+```bash
+docker compose up -d --build
+```
+
+La app queda escuchando en `http://<host>:8084` (redirige a `/login` si no hay sesión activa y responde `200 ok` en `/healthz` para el healthcheck).
+
+- Si el Nginx de entrada (router/proxy reverso) corre en la **misma máquina**, podés cambiar el mapeo en `docker-compose.yml` a `"127.0.0.1:8084:8080"`.
+- Cuando el Nginx de entrada sirve HTTPS y reenvía el header `X-Forwarded-Proto: https`, la cookie de sesión activa automáticamente el flag `Secure` (`COOKIE_SECURE=auto`).

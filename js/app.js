@@ -44,6 +44,7 @@
 
     btnSampleExcel: document.getElementById('btnSampleExcel'),
     btnOpenTemplates: document.getElementById('btnOpenTemplates'),
+    btnLogout: document.getElementById('btnLogout'),
     variantCountBadge: document.getElementById('variantCountBadge'),
     btnReloadFile: document.getElementById('btnReloadFile'),
     btnRerollPending: document.getElementById('btnRerollPending'),
@@ -825,6 +826,47 @@
     }
   });
 
+  // Session detection & logout (visible only when served by the auth backend)
+  function initAuthControls() {
+    if (!el.btnLogout) return;
+    if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
+
+    fetch('/api/me', {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin'
+    })
+      .then(function (res) {
+        if (!res.ok) return null;
+        return res.json().catch(function () { return null; });
+      })
+      .then(function (data) {
+        if (data && data.authenticated) {
+          el.btnLogout.classList.remove('hidden');
+          if (data.username) {
+            el.btnLogout.title = 'Sesión iniciada como ' + data.username;
+          }
+        }
+      })
+      .catch(function () {
+        // En modo local sin backend (abrir_app.bat) el botón permanece oculto
+      });
+
+    el.btnLogout.addEventListener('click', function () {
+      el.btnLogout.disabled = true;
+      fetch('/api/logout', {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin'
+      })
+        .catch(function () {})
+        .finally(function () {
+          window.location.replace('/login');
+        });
+    });
+  }
+
   // Initial render
   renderAll();
+  initAuthControls();
 })();
