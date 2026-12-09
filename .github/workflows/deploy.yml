@@ -1,0 +1,64 @@
+name: Deploy Alternativawsp
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-alternativawsp-main
+  cancel-in-progress: false
+
+env:
+  # Reemplazar por la ruta real donde está clonado el repo en el servidor Linux
+  DEPLOY_DIR: /home/tu-usuario/Alternativawsp
+
+jobs:
+  deploy:
+    name: Build y despliegue con Docker Compose
+    runs-on: self-hosted
+    timeout-minutes: 15
+
+    steps:
+      - name: Actualizar repositorio y desplegar contenedor
+        shell: bash
+        env:
+          ENV_PROD: ${{ secrets.ENV_PROD }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! -d "$DEPLOY_DIR/.git" ]]; then
+            echo "[ERROR] No se encontró un repositorio Git válido en DEPLOY_DIR." >&2
+            exit 1
+          fi
+
+          if [[ -z "${ENV_PROD:-}" ]]; then
+            echo "[ERROR] El secreto ENV_PROD está vacío o no fue configurado." >&2
+            exit 1
+          fi
+
+          cd "$DEPLOY_DIR"
+
+          # Actualizar código exactamente al estado de origin/main
+          git fetch origin main
+          git reset --hard origin/main
+
+          # Garantizar el borrado de .env SIEMPRE al finalizar (éxito o error)
+          trap 'rm -f "$DEPLOY_DIR/.env"' EXIT
+
+          # Crear .env con permisos 600 desde el primer instante
+          (
+            umask 077
+            printf '%s\n' "$ENV_PROD" > .env
+          )
+          chmod 600 .env
+
+          # Reconstruir y levantar el contenedor
+          docker compose up -d --build --remove-orphans
+
+          # Limpiar imágenes obsoletas (dangling)
+          docker image prune -f
