@@ -73,6 +73,33 @@ const SECURITY_HEADERS = {
     "object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
 };
 
+const MAX_URL_LENGTH = 2048;
+const SUSPICIOUS_PATH_RE = new RegExp(
+  '(^|/)\\.' +
+  '|\\.\\.' +
+  '|\\\\' +
+  '|//' +
+  '|%2e%2e|%5c|%00' +
+  '|/(admin|config|debug|phpinfo|phpmyadmin|wp-admin|wp-login|proc|etc)(/|$)' +
+  '|(config\\.json|settings\\.py|secrets\\.|dockerfile|docker-compose|package\\.json|server\\.js|bash_history|etc/passwd|etc/shadow|windows/system32)',
+  'i'
+);
+
+function isSuspiciousRequest(rawUrl, pathname) {
+  if (typeof rawUrl !== 'string' || rawUrl.length > MAX_URL_LENGTH) return true;
+  if (/[\x00-\x1f\x7f]/.test(rawUrl)) return true;
+
+  let decoded = pathname;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch (_) {
+    return true;
+  }
+
+  if (/[\x00-\x1f\x7f]/.test(decoded)) return true;
+  return SUSPICIOUS_PATH_RE.test(rawUrl) || SUSPICIOUS_PATH_RE.test(decoded);
+}
+
 // Lista explícita de archivos servibles (evita exponer .env, server/, Dockerfile, etc.)
 const ASSET_MANIFEST = [
   { url: '/login', file: 'login.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: true },
@@ -304,6 +331,18 @@ function parseLoginPayload(rawBody, contentType) {
   };
 }
 
+function sendEmpty(res, statusCode) {
+  const headers = {
+    ...SECURITY_HEADERS,
+    'Cache-Control': 'no-store'
+  };
+  if (statusCode !== 204 && statusCode !== 304) {
+    headers['Content-Length'] = 0;
+  }
+  res.writeHead(statusCode, headers);
+  res.end();
+}
+
 function sendJson(res, statusCode, payload, extraHeaders) {
   const body = Buffer.from(JSON.stringify(payload), 'utf8');
   res.writeHead(statusCode, {
@@ -360,7 +399,7 @@ function wantsHtml(req, pathname) {
 
 async function handleLogin(req, res) {
   if (!isValidSameOrigin(req)) {
-    return sendJson(res, 403, { ok: false, error: 'Origen no permitido.' });
+    return sendEmpty(res, 403);
   }
 
   const ip = getClientIp(req);
@@ -376,14 +415,14 @@ async function handleLogin(req, res) {
     rawBody = await readRequestBody(req, 4096);
   } catch (err) {
     const code = err && err.statusCode === 413 ? 413 : 400;
-    return sendJson(res, code, { ok: false, error: 'Solicitud inválida.' });
+    return sendEmpty(res, code);
   }
 
   let creds;
   try {
     creds = parseLoginPayload(rawBody, req.headers['content-type']);
   } catch (_) {
-    return sendJson(res, 400, { ok: false, error: 'Formato de credenciales inválido.' });
+    return sendEmpty(res, 400);
   }
 
   const userOk = timingSafeEqualText(creds.username, AUTH_USER);
@@ -406,12 +445,12 @@ async function handleLogin(req, res) {
   if (!accept.includes('application/json') && accept.includes('text/html')) {
     return sendRedirect(res, '/', { 'Set-Cookie': cookie });
   }
-  return sendJson(res, 200, { ok: true, username: AUTH_USER }, { 'Set-Cookie': cookie });
+  return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
 }
 
 function handleLogout(req, res) {
   if (!isValidSameOrigin(req)) {
-    return sendJson(res, 403, { ok: false, error: 'Origen no permitido.' });
+    return sendEmpty(res, 403);
   }
   const clearCookie = buildSessionCookie(req, '', 0);
   const accept = String(req.headers.accept || '');
@@ -422,109 +461,105 @@ function handleLogout(req, res) {
 }
 
 const server = http.createServer((req, res) => {
-  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'POST') {
-    res.writeHead(405, {
-      ...SECURITY_HEADERS,
-      Allow: 'GET, HEAD, POST',
-      'Content-Type': 'text/plain; charset=utf-8'
-    });
-    res.end('Method Not Allowed\n');
-    return;
-  }
-
-  let pathname;
   try {
-    pathname = new URL(req.url || '/', 'http://localhost').pathname;
-  } catch (_) {
-    res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Bad Request\n');
-    return;
-  }
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'POST') {
+      return sendEmpty(res, 405);
+    }
 
-  // Healthcheck público para Docker
-  if (pathname === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) {
-    const body = Buffer.from('ok\n', 'utf8');
-    res.writeHead(200, {
-      ...SECURITY_HEADERS,
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'Content-Length': body.length
-    });
-    res.end(req.method === 'HEAD' ? undefined : body);
-    return;
-  }
+    const rawUrl = req.url || '/';
+    let pathname;
+    try {
+      pathname = new URL(rawUrl, 'http://localhost').pathname;
+    } catch (_) {
+      return sendEmpty(res, 400);
+    }
 
-  if (pathname === '/favicon.ico' && (req.method === 'GET' || req.method === 'HEAD')) {
-    res.writeHead(204, SECURITY_HEADERS);
-    res.end();
-    return;
-  }
+    // Bloqueo fail-closed y opaco ante rutas sospechosas, dotfiles o path traversal
+    if (isSuspiciousRequest(rawUrl, pathname)) {
+      return sendEmpty(res, 404);
+    }
 
-  // Endpoints de autenticación
-  if (pathname === '/api/login' && req.method === 'POST') {
-    handleLogin(req, res).catch((err) => {
-      console.error('[ERROR] /api/login:', err);
-      if (!res.headersSent) {
-        sendJson(res, 500, { ok: false, error: 'Error interno del servidor.' });
+    // Healthcheck público para Docker
+    if (pathname === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const body = Buffer.from('ok\n', 'utf8');
+      res.writeHead(200, {
+        ...SECURITY_HEADERS,
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Content-Length': body.length
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
+      return;
+    }
+
+    if (pathname === '/favicon.ico' && (req.method === 'GET' || req.method === 'HEAD')) {
+      return sendEmpty(res, 204);
+    }
+
+    // Endpoints de autenticación
+    if (pathname === '/api/login' && req.method === 'POST') {
+      handleLogin(req, res).catch(() => {
+        if (!res.headersSent) {
+          sendEmpty(res, 500);
+        }
+      });
+      return;
+    }
+
+    if (pathname === '/api/logout' && req.method === 'POST') {
+      handleLogout(req, res);
+      return;
+    }
+
+    const session = verifySession(req);
+
+    if (pathname === '/api/me' && req.method === 'GET') {
+      if (!session) {
+        return sendEmpty(res, 401);
       }
-    });
-    return;
-  }
-
-  if (pathname === '/api/logout' && req.method === 'POST') {
-    handleLogout(req, res);
-    return;
-  }
-
-  const session = verifySession(req);
-
-  if (pathname === '/api/me' && req.method === 'GET') {
-    if (!session) {
-      return sendJson(res, 401, { authenticated: false });
+      return sendJson(res, 200, { authenticated: true });
     }
-    return sendJson(res, 200, { authenticated: true, username: session.username });
-  }
 
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    res.writeHead(405, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('Method Not Allowed\n');
-    return;
-  }
-
-  // Si ya inició sesión y entra a /login, redirigir al panel principal
-  if (pathname === '/login' && session) {
-    return sendRedirect(res, '/');
-  }
-
-  const asset = ASSETS.get(pathname);
-  if (!asset) {
-    if (!session && wantsHtml(req, pathname)) {
-      return sendRedirect(res, '/login');
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      return sendEmpty(res, 404);
     }
-    res.writeHead(404, {
-      ...SECURITY_HEADERS,
-      'Content-Type': 'text/plain; charset=utf-8',
-      'Cache-Control': 'no-store'
-    });
-    res.end(req.method === 'HEAD' ? undefined : 'Not Found\n');
-    return;
-  }
 
-  if (!asset.isPublic && !session) {
-    if (wantsHtml(req, pathname)) {
-      return sendRedirect(res, '/login');
+    // Si ya inició sesión y entra a /login, redirigir al panel principal
+    if (pathname === '/login' && session) {
+      return sendRedirect(res, '/');
     }
-    return sendJson(res, 401, { ok: false, error: 'No autorizado.' });
-  }
 
-  sendAsset(req, res, asset);
+    const asset = ASSETS.get(pathname);
+    if (!asset) {
+      return sendEmpty(res, 404);
+    }
+
+    if (!asset.isPublic && !session) {
+      if (wantsHtml(req, pathname)) {
+        return sendRedirect(res, '/login');
+      }
+      return sendEmpty(res, 401);
+    }
+
+    sendAsset(req, res, asset);
+  } catch (_) {
+    if (!res.headersSent) {
+      sendEmpty(res, 500);
+    }
+  }
+});
+
+server.on('clientError', (_err, socket) => {
+  if (socket.writable) {
+    socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+  }
 });
 
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 
 server.listen(PORT, HOST, () => {
-  console.log(`[INFO] Alternativawsp escuchando en http://${HOST}:${PORT} (usuario configurado: ${AUTH_USER})`);
+  console.log(`[INFO] Alternativawsp escuchando en http://${HOST}:${PORT}`);
 });
 
 function shutdown(signal) {
