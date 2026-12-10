@@ -22,11 +22,15 @@
       </div>
 
       <div class="topbar-actions">
+        <span id="liveBadge" class="live-badge hidden" title="Sincronizado en tiempo real con el servidor">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="liveBadgeText">En vivo</span>
+        </span>
         <button type="button" id="btnSampleExcel" class="btn btn-ghost">
           Descargar Excel de ejemplo
         </button>
         <button type="button" id="btnOpenTemplates" class="btn btn-secondary">
-          Variantes (<span id="variantCountBadge">50</span>)
+          Variantes (<span id="variantCountBadge">100</span>)
         </button>
         <button type="button" id="btnLogout" class="btn btn-danger-ghost hidden">
           Cerrar sesión
@@ -154,6 +158,18 @@
           </div>
         </div>
       </section>
+
+      <!-- Live activity log (shown in server/SQLite mode) -->
+      <section id="activitySection" class="activity-card hidden" aria-label="Actividad reciente">
+        <div class="activity-header">
+          <div class="activity-title-row">
+            <h2>Actividad reciente</h2>
+            <span id="activityCountBadge" class="meta-chip">0</span>
+          </div>
+          <span id="activityLatestText" class="activity-latest"></span>
+        </div>
+        <ul id="activityList" class="activity-list"></ul>
+      </section>
     </main>
   </div>
 
@@ -169,10 +185,10 @@
       </div>
 
       <div class="modal-toolbar">
-        <span id="modalVariantCount" class="meta-chip">50 variantes detectadas</span>
+        <span id="modalVariantCount" class="meta-chip">100 variantes detectadas</span>
         <div class="modal-toolbar-actions">
           <button type="button" id="btnStripDoc" class="btn btn-ghost btn-sm">Quitar (Doc. {{documento}})</button>
-          <button type="button" id="btnRestoreDefaults" class="btn btn-ghost btn-sm">Restaurar 50 originales</button>
+          <button type="button" id="btnRestoreDefaults" class="btn btn-ghost btn-sm">Restaurar 100 originales</button>
         </div>
       </div>
 

@@ -9,12 +9,14 @@ Puede usarse **100% en local sin instalar nada** (vía PowerShell en Windows) o 
 ## Arquitectura y tecnologías
 
 - **Frontend (navegador)**: HTML5, CSS3 y JavaScript puro (sin frameworks ni compilación). Incluye [SheetJS](vendor/xlsx.full.min.js) localmente para leer/generar Excel 100% offline.
-- **Mini backend ([`server/server.js`](server/server.js))**: servidor HTTP en **Node.js puro** usando únicamente módulos nativos (`node:http`, `node:fs`, `node:path`, `node:crypto`, `node:zlib`). Se encarga únicamente de:
+- **Mini backend ([`server/server.js`](server/server.js) + [`server/db.js`](server/db.js))**: servidor HTTP en **Node.js 24 puro** usando únicamente módulos nativos (`node:http`, `node:fs`, `node:path`, `node:crypto`, `node:zlib`, `node:sqlite`). Se encarga de:
   - Autenticación por credenciales en `.env` (`POST /api/login`, `POST /api/logout`, `GET /api/me`).
   - Sesiones con cookies `HttpOnly` + `SameSite=Lax` firmadas con **HMAC-SHA256**.
+  - Persistencia compartida en **SQLite (`node:sqlite`, modo WAL)** del lote activo, estados `Pendiente`/`Enviado`, variantes editadas e historial de actividad reciente.
+  - Sincronización en tiempo real entre múltiples PCs mediante **SSE (`GET /api/events`)** y toma atómica del siguiente pendiente (`POST /api/items/claim-next`) para evitar envíos duplicados.
   - Servir los archivos estáticos habilitados en lista blanca con compresión `gzip`.
   - Healthcheck en `GET /healthz`.
-- **Privacidad de datos**: el procesamiento de los archivos Excel/CSV, la normalización de teléfonos y el seguimiento de estados (`Pendiente` / `Enviado`) ocurren **exclusivamente en el navegador** (persistido en `localStorage`). El backend no almacena contactos ni usa base de datos.
+- **Modo local offline**: si se abre con `abrir_app.bat` o `index.html` sin el backend Node.js, la app sigue funcionando 100% en el navegador usando `localStorage`.
 - **Dependencias**: **no requiere `npm install`** (no hay `package.json` ni `node_modules`).
 
 ---
@@ -23,8 +25,9 @@ Puede usarse **100% en local sin instalar nada** (vía PowerShell en Windows) o 
 
 - Carga de archivos `.xlsx`, `.xls` o `.csv` (drag & drop o selector) y descarga de un **Excel de ejemplo**.
 - Detección automática y flexible de las columnas **`apellido`**, **`nombre`** y **`telefono`** (sin importar el orden, mayúsculas, tildes ni columnas adicionales).
-- Normalización automática de teléfonos argentinos al formato `549...` (limpia `+`, espacios, guiones, `0` inicial y `15`).
-- Asignación aleatoria de **50 variantes de mensaje** editables (evitando repetir dos seguidas) completando `{{nombre}}` y `{{apellido}}`.
+- Normalización automática de teléfonos argentinos al formato `549...` (limpia `+`, espacios, guiones, `0` inicial, `15` y prefijos duplicados).
+- Asignación aleatoria de **100 variantes de mensaje** editables (60 de aviso de deuda/saldo, 20 de solicitud de contacto y 20 de continuidad de servicios, evitando repetir dos seguidas) completando `{{nombre}}` y `{{apellido}}`.
+- Sincronización en vivo entre PCs (con indicador **En vivo** y registro de **Actividad reciente**).
 - Tres modos de apertura de WhatsApp: **WhatsApp Desktop**, **`wa.me`** (pestaña nueva) y **WhatsApp Web**.
 - Filtros (`Todos`, `Pendientes`, `Enviados`, `Con error`), buscador, botón **Abrir siguiente pendiente** y **Re-sortear pendientes**.
 

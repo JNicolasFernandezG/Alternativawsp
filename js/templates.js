@@ -2,6 +2,7 @@
   'use strict';
 
   var DEFAULT_VARIANTS = [
+    // --- Aviso de deuda / saldo pendiente (1 a 30 - originales) ---
     'Hola {{nombre}} {{apellido}}, nos comunicamos de Asistodo para informarte que registrás un saldo pendiente. Podés regularizar tu situación escribiéndonos por WhatsApp al 1176560109.',
     'Buen día {{nombre}} {{apellido}}, te contactamos desde Asistodo porque figura una deuda pendiente en tu cuenta. Para regularizarla, envianos un mensaje de WhatsApp al 1176560109.',
     'Estimado/a {{nombre}} {{apellido}}, desde Asistodo te recordamos que contás con un saldo pendiente de pago. Comunicate por WhatsApp al 1176560109 para coordinar la regularización.',
@@ -32,6 +33,8 @@
     'Buen día {{nombre}} {{apellido}}, te escribimos de Asistodo por un saldo pendiente en tu estado de cuenta. Comunicate al WhatsApp 1176560109 y te ayudamos a regularizarlo.',
     'Hola {{nombre}} {{apellido}}, desde Asistodo te notificamos que tenés un pago pendiente registrado. Podés regularizar tu deuda escribiéndonos por WhatsApp al 1176560109.',
     '{{nombre}} {{apellido}}, nos comunicamos desde Asistodo para recordarte un saldo impago en tu cuenta. Por favor enviá un WhatsApp al 1176560109 para regularizarlo.',
+
+    // --- Solicitud de contacto (31 a 40 - originales) ---
     'Le solicitamos {{nombre}} {{apellido}} se contacte con Asistodo al 1176560109.',
     'Hola {{nombre}} {{apellido}}, le solicitamos por favor comunicarse con Asistodo por teléfono o WhatsApp al 1176560109.',
     'Estimado/a {{nombre}} {{apellido}}, desde Asistodo le pedimos que se ponga en contacto al 1176560109.',
@@ -42,6 +45,8 @@
     'Estimado/a {{nombre}} {{apellido}}, por favor contáctese con Asistodo al 1176560109 para revisar su cuenta.',
     'Hola {{nombre}} {{apellido}}, le pedimos que se comunique con Asistodo al 1176560109 por una gestión pendiente en su cuenta.',
     'Buen día {{nombre}} {{apellido}}, le solicitamos ponerse en contacto con Asistodo por WhatsApp o teléfono al 1176560109.',
+
+    // --- Continuidad de servicios contratados (41 a 50 - originales) ---
     'Sr./Sra. {{nombre}} {{apellido}}, no se quede sin acceder a sus servicios contratados en Asistodo. Comuníquese por tel. o WhatsApp al 1176560109.',
     'Hola {{nombre}} {{apellido}}, para no perder el acceso a sus servicios contratados con Asistodo, comuníquese por teléfono o WhatsApp al 1176560109.',
     'Estimado/a {{nombre}} {{apellido}}, evite inconvenientes con sus servicios contratados de Asistodo comunicándose por tel. o WhatsApp al 1176560109.',
@@ -51,7 +56,63 @@
     'Sr./Sra. {{nombre}} {{apellido}}, asegure la continuidad de sus servicios contratados con Asistodo comunicándose por WhatsApp o teléfono al 1176560109.',
     'Estimado/a {{nombre}} {{apellido}}, desde Asistodo le avisamos para que no se quede sin sus servicios contratados. Comuníquese por tel. o WhatsApp al 1176560109.',
     'Buen día {{nombre}} {{apellido}}, para seguir disfrutando de sus servicios contratados en Asistodo sin interrupciones, contáctese por teléfono o WhatsApp al 1176560109.',
-    'Hola {{nombre}} {{apellido}}, no pierda acceso a sus servicios contratados de Asistodo; comuníquese con nosotros por tel. o WhatsApp al 1176560109.'
+    'Hola {{nombre}} {{apellido}}, no pierda acceso a sus servicios contratados de Asistodo; comuníquese con nosotros por tel. o WhatsApp al 1176560109.',
+
+    // --- Aviso de deuda / saldo pendiente (51 a 80 - nuevas) ---
+    'Hola {{nombre}} {{apellido}}, nos comunicamos desde el equipo de atención de Asistodo porque vemos un saldo pendiente en tu cuenta. Escribinos por WhatsApp al 1176560109 para ponerte al día.',
+    'Buen día {{nombre}} {{apellido}}, queríamos avisarte desde Asistodo que tenés un pago pendiente por regularizar. Podés enviarnos un WhatsApp al 1176560109 cuando te quede cómodo.',
+    'Estimado/a {{nombre}} {{apellido}}, verificamos que su cuenta en Asistodo mantiene un saldo pendiente. Para coordinar el pago, comuníquese por WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, te recordamos desde Asistodo que registrás un importe pendiente de cancelación. Escribinos al WhatsApp 1176560109 y te pasamos las opciones disponibles.',
+    '{{nombre}} {{apellido}}, desde el departamento de cuentas de Asistodo te informamos sobre un saldo pendiente a tu nombre. Podés regularizarlo enviando un WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, te contactamos desde Asistodo para ayudarte a regularizar una deuda pendiente en tu cuenta. Mandanos un mensaje de WhatsApp al 1176560109.',
+    'Buen día {{nombre}} {{apellido}}, en los registros de Asistodo todavía figura un saldo sin abonar. Para resolverlo fácilmente, escribinos por WhatsApp al 1176560109.',
+    'Estimado/a {{nombre}} {{apellido}}, le recordamos desde Asistodo que existe un importe vencido en su cuenta. Por favor contáctese vía WhatsApp al 1176560109 para regularizarlo.',
+    'Hola {{nombre}} {{apellido}}, somos del sector de cobranzas de Asistodo. Te avisamos que tenés un saldo pendiente y podés acordar su pago escribiendo al WhatsApp 1176560109.',
+    '{{nombre}} {{apellido}}, te enviamos este aviso de Asistodo porque tu cuenta presenta un saldo pendiente de pago. Comunicate por WhatsApp al 1176560109 para más información.',
+    'Hola {{nombre}} {{apellido}}, notamos que tenés una cuota o importe pendiente con Asistodo. Escribinos al WhatsApp 1176560109 para conocer los medios de pago habilitados.',
+    'Buen día {{nombre}} {{apellido}}, desde Asistodo te invitamos a regularizar el saldo pendiente que figura en tu cuenta. Podés escribirnos directo por WhatsApp al 1176560109.',
+    'Estimado/a {{nombre}} {{apellido}}, nos comunicamos de Asistodo por un pago pendiente registrado en su perfil. Para regularizar su estado, envíe un WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, te escribimos de Asistodo para informarte que aún se encuentra pendiente un saldo en tu cuenta. Consultanos por WhatsApp al 1176560109 para resolverlo.',
+    '{{nombre}} {{apellido}}, le avisamos desde Asistodo que figura un saldo impago en su cuenta. Puede ponerse al día comunicándose por WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, te saludamos del área administrativa de Asistodo. Vemos un pago pendiente en tu cuenta; escribinos por WhatsApp al 1176560109 para coordinar.',
+    'Buen día {{nombre}} {{apellido}}, te recordamos que en Asistodo contás con un saldo pendiente de regularización. Escribinos al WhatsApp 1176560109 y lo resolvemos juntos.',
+    'Estimado/a {{nombre}} {{apellido}}, desde Asistodo le informamos que su cuenta presenta un saldo por regularizar. Para recibir los datos de pago, escriba por WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, queríamos ponerte al tanto desde Asistodo de un importe pendiente en tu cuenta. Podés regularizar tu situación mandando un WhatsApp al 1176560109.',
+    '{{nombre}} {{apellido}}, te contactamos de Asistodo por un saldo pendiente asociado a tu titularidad. Escribinos por WhatsApp al 1176560109 para revisar las alternativas de pago.',
+    'Hola {{nombre}} {{apellido}}, desde Asistodo te acercamos este recordatorio por un pago pendiente en tu cuenta. Para ponerte al día, enviá un WhatsApp al 1176560109.',
+    'Buen día {{nombre}} {{apellido}}, somos del equipo administrativo de Asistodo. Figura una deuda pendiente en tu cuenta; comunicate por WhatsApp al 1176560109 para regularizarla.',
+    'Estimado/a {{nombre}} {{apellido}}, le comunicamos desde Asistodo que registra un importe pendiente de pago. Por favor escriba al WhatsApp 1176560109 para coordinar la cancelación.',
+    'Hola {{nombre}} {{apellido}}, en Asistodo observamos que tenés un saldo pendiente por abonar. Si necesitás los datos de pago, escribinos por WhatsApp al 1176560109.',
+    '{{nombre}} {{apellido}}, desde Asistodo te recordamos que hay un importe impago en tu cuenta. Podés escribirnos por WhatsApp al 1176560109 para regularizarlo hoy mismo.',
+    'Hola {{nombre}} {{apellido}}, te contactamos del equipo de gestión de Asistodo debido a un saldo pendiente. Envianos un mensaje al WhatsApp 1176560109 para asesorarte.',
+    'Buen día {{nombre}} {{apellido}}, en nuestra base de Asistodo figura un pago pendiente en tu cuenta. Para regularizarlo sin demoras, escribinos por WhatsApp al 1176560109.',
+    'Estimado/a {{nombre}} {{apellido}}, te escribimos desde Asistodo para recordarte un saldo vencido a tu nombre. Podés regularizar tu cuenta escribiendo por WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, te avisamos desde Asistodo que tu cuenta registra un importe pendiente. Comunicate con nosotros por WhatsApp al 1176560109 para ver cómo ponerte al día.',
+    '{{nombre}} {{apellido}}, somos de Asistodo y nos comunicamos por una deuda pendiente en tu estado de cuenta. Escribinos al WhatsApp 1176560109 para recibir asistencia y regularizar.',
+
+    // --- Solicitud de contacto (81 a 90 - nuevas) ---
+    'Hola {{nombre}} {{apellido}}, desde Asistodo necesitamos conversar con usted por una gestión de su cuenta. Comuníquese por WhatsApp o teléfono al 1176560109.',
+    'Buen día {{nombre}} {{apellido}}, le pedimos desde Asistodo que nos envíe un WhatsApp o nos llame al 1176560109 cuando disponga de un momento.',
+    'Estimado/a {{nombre}} {{apellido}}, el equipo de atención de Asistodo solicita que se comunique al 1176560109 por teléfono o WhatsApp.',
+    'Sr./Sra. {{nombre}} {{apellido}}, por favor comuníquese a la brevedad con Asistodo al 1176560109 (WhatsApp o llamada).',
+    '{{nombre}} {{apellido}}, desde Asistodo le solicitamos ponerse en contacto al 1176560109 para brindarle información importante sobre su cuenta.',
+    'Hola {{nombre}} {{apellido}}, necesitamos confirmar unos datos de su cuenta en Asistodo. Por favor escríbanos por WhatsApp o llame al 1176560109.',
+    'Buen día {{nombre}} {{apellido}}, le dejamos este mensaje desde Asistodo para que se contacte con nosotros al 1176560109 por WhatsApp o teléfono.',
+    'Estimado/a {{nombre}} {{apellido}}, tenemos un aviso pendiente en Asistodo para usted. Le pedimos comunicarse al 1176560109.',
+    'Sr./Sra. {{nombre}} {{apellido}}, desde el área de gestión de Asistodo le pedimos comunicarse por teléfono o WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, por favor contáctese con el equipo de Asistodo al 1176560109 vía WhatsApp o teléfono para regularizar una gestión.',
+
+    // --- Continuidad de servicios contratados (91 a 100 - nuevas) ---
+    'Hola {{nombre}} {{apellido}}, queremos que siga contando con sus servicios contratados en Asistodo sin cortes. Comuníquese por tel. o WhatsApp al 1176560109.',
+    'Buen día {{nombre}} {{apellido}}, para evitar la suspensión de sus servicios contratados con Asistodo, por favor comuníquese al 1176560109 (tel. o WhatsApp).',
+    'Estimado/a {{nombre}} {{apellido}}, conserve activos sus servicios contratados de Asistodo escribiéndonos por WhatsApp o llamando al 1176560109.',
+    'Sr./Sra. {{nombre}} {{apellido}}, le recordamos desde Asistodo que puede mantener vigentes sus servicios contratados comunicándose al 1176560109 por tel. o WhatsApp.',
+    '{{nombre}} {{apellido}}, evite interrupciones en sus servicios contratados con Asistodo. Comuníquese por teléfono o WhatsApp al 1176560109.',
+    'Hola {{nombre}} {{apellido}}, desde Asistodo le sugerimos comunicarse al 1176560109 por WhatsApp o teléfono para garantizar la continuidad de sus servicios contratados.',
+    'Buen día {{nombre}} {{apellido}}, no pierda los beneficios de sus servicios contratados en Asistodo. Contáctese por tel. o WhatsApp al 1176560109.',
+    'Estimado/a {{nombre}} {{apellido}}, para continuar utilizando sus servicios contratados de Asistodo con normalidad, comuníquese por WhatsApp o teléfono al 1176560109.',
+    'Sr./Sra. {{nombre}} {{apellido}}, cuide la continuidad de sus servicios contratados en Asistodo; por favor comuníquese al 1176560109 por tel. o WhatsApp.',
+    'Hola {{nombre}} {{apellido}}, asegure el acceso permanente a sus servicios contratados con Asistodo comunicándose por teléfono o WhatsApp al 1176560109.'
   ];
 
   function parseVariants(rawText) {

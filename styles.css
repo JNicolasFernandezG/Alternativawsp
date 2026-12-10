@@ -938,3 +938,123 @@ body {
   opacity: 0.7;
   cursor: wait;
 }
+
+/* Live sync indicator & recent activity */
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--wa-soft);
+  color: var(--wa-soft-text);
+  border: 1px solid #bbf7d0;
+  white-space: nowrap;
+}
+
+.live-badge.reconnecting {
+  background: var(--pending-bg);
+  color: var(--pending-text);
+  border-color: #fde68a;
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--wa);
+  animation: livePulse 2s ease-in-out infinite;
+}
+
+.live-badge.reconnecting .live-dot {
+  background: #d97706;
+  animation: none;
+}
+
+@keyframes livePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+.activity-card {
+  margin-top: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 14px 18px;
+}
+
+.activity-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.activity-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.activity-header h2 {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.activity-latest {
+  font-size: 0.78rem;
+  color: var(--text-light);
+}
+
+.activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.activity-item {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 0.82rem;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.activity-item.activity-sent {
+  border-left: 3px solid var(--wa);
+}
+
+.activity-item.activity-pending {
+  border-left: 3px solid #d97706;
+}
+
+.activity-item.activity-batch {
+  border-left: 3px solid #0284c7;
+}
+
+.activity-time {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.74rem;
+  color: var(--text-light);
+  white-space: nowrap;
+}
+
+.activity-text {
+  color: var(--text);
+}

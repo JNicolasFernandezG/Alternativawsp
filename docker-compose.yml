@@ -10,6 +10,8 @@ services:
     ports:
       # Si el Nginx del router corre en esta misma máquina, podés restringirlo a "127.0.0.1:8084:8080"
       - "8084:8080"
+    volumes:
+      - alternativawsp_data:/data
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
@@ -36,3 +38,6 @@ services:
       timeout: 3s
       retries: 3
       start_period: 5s
+
+volumes:
+  alternativawsp_data:

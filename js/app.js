@@ -2,7 +2,7 @@
   'use strict';
 
   var STORAGE_BATCH_KEY = 'asistodo_wame_batch_v1';
-  var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v1';
+  var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v2';
   var STORAGE_OPEN_MODE_KEY = 'asistodo_wame_open_mode_v1';
 
   var Templates = window.AsistodoTemplates;
@@ -10,12 +10,19 @@
   var Excel = window.AsistodoExcel;
 
   var state = {
+    serverMode: false,
+    revision: 0,
+    connectedClients: 1,
     variants: loadStoredVariants(),
     batch: loadStoredBatch(),
+    activity: [],
     openMode: loadStoredOpenMode(),
     filter: 'all',
     search: ''
   };
+
+  var eventSource = null;
+  var claimingNext = false;
 
   // DOM references
   var el = {
@@ -24,6 +31,9 @@
     uploadSection: document.getElementById('uploadSection'),
     dropzone: document.getElementById('dropzone'),
     workspaceSection: document.getElementById('workspaceSection'),
+
+    liveBadge: document.getElementById('liveBadge'),
+    liveBadgeText: document.getElementById('liveBadgeText'),
 
     fileNameLabel: document.getElementById('fileNameLabel'),
     sheetNameBadge: document.getElementById('sheetNameBadge'),
@@ -41,6 +51,11 @@
     btnOpenNext: document.getElementById('btnOpenNext'),
     contactsTbody: document.getElementById('contactsTbody'),
     emptyFilterState: document.getElementById('emptyFilterState'),
+
+    activitySection: document.getElementById('activitySection'),
+    activityCountBadge: document.getElementById('activityCountBadge'),
+    activityLatestText: document.getElementById('activityLatestText'),
+    activityList: document.getElementById('activityList'),
 
     btnSampleExcel: document.getElementById('btnSampleExcel'),
     btnOpenTemplates: document.getElementById('btnOpenTemplates'),
@@ -100,6 +115,7 @@
   }
 
   function saveStoredVariants() {
+    if (state.serverMode) return;
     try {
       localStorage.setItem(STORAGE_VARIANTS_KEY, JSON.stringify(state.variants));
     } catch (_) {
@@ -123,6 +139,7 @@
   }
 
   function saveStoredBatch() {
+    if (state.serverMode) return;
     try {
       if (state.batch) {
         localStorage.setItem(STORAGE_BATCH_KEY, JSON.stringify(state.batch));
@@ -140,7 +157,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       el.toast.classList.add('hidden');
-    }, 2600);
+    }, 2800);
   }
 
   function showAlert(message) {
@@ -157,10 +174,190 @@
     if (!isoString) return '';
     try {
       var d = new Date(isoString);
+      return d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function formatShortTime(isoString) {
+    if (!isoString) return '';
+    try {
+      var d = new Date(isoString);
       return d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
     } catch (_) {
       return '';
     }
+  }
+
+  function apiFetch(url, options) {
+    var opts = Object.assign({
+      credentials: 'same-origin',
+      headers: {
+        'Accept': 'application/json'
+      }
+    }, options || {});
+
+    if (opts.body && typeof opts.body === 'object' && !(opts.body instanceof FormData)) {
+      opts.headers = Object.assign({}, opts.headers, {
+        'Content-Type': 'application/json'
+      });
+      opts.body = JSON.stringify(opts.body);
+    }
+
+    return fetch(url, opts).then(function (res) {
+      if (res.status === 401) {
+        window.location.replace('/login');
+        throw new Error('SESSION_EXPIRED');
+      }
+      if (!res.ok) {
+        return res.json().catch(function () { return {}; }).then(function (errBody) {
+          throw new Error((errBody && errBody.error) || ('Error del servidor (' + res.status + ')'));
+        });
+      }
+      return res.json();
+    });
+  }
+
+  function setLiveBadgeState(connected, clientsCount) {
+    if (!el.liveBadge || !state.serverMode) return;
+    el.liveBadge.classList.remove('hidden');
+    if (typeof clientsCount === 'number' && clientsCount >= 1) {
+      state.connectedClients = clientsCount;
+    }
+
+    if (connected) {
+      el.liveBadge.classList.remove('reconnecting');
+      el.liveBadgeText.textContent = state.connectedClients > 1
+        ? 'En vivo · ' + state.connectedClients + ' PCs'
+        : 'En vivo';
+    } else {
+      el.liveBadge.classList.add('reconnecting');
+      el.liveBadgeText.textContent = 'Reconectando...';
+    }
+  }
+
+  function prependActivity(entry) {
+    if (!entry || !entry.id) return;
+    var exists = state.activity.some(function (a) { return a.id === entry.id; });
+    if (exists) return;
+    state.activity.unshift(entry);
+    if (state.activity.length > 30) {
+      state.activity = state.activity.slice(0, 30);
+    }
+  }
+
+  function applyServerFullState(data) {
+    if (!data) return;
+    if (typeof data.revision === 'number') {
+      state.revision = data.revision;
+    }
+    if (Array.isArray(data.variants) && data.variants.length > 0) {
+      state.variants = data.variants;
+    } else {
+      state.variants = Templates.DEFAULT_VARIANTS.slice();
+    }
+    state.batch = data.batch || null;
+    state.activity = Array.isArray(data.activity) ? data.activity : [];
+    if (typeof data.clients === 'number') {
+      setLiveBadgeState(true, data.clients);
+    }
+    renderAll();
+  }
+
+  function fetchServerState() {
+    if (!state.serverMode) return Promise.resolve();
+    return apiFetch('/api/state', { method: 'GET' })
+      .then(function (data) {
+        applyServerFullState(data);
+      })
+      .catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showAlert('No se pudo sincronizar con el servidor: ' + err.message);
+        }
+      });
+  }
+
+  function connectSse() {
+    if (!state.serverMode || typeof window.EventSource === 'undefined') return;
+    if (eventSource) {
+      try { eventSource.close(); } catch (_) {}
+      eventSource = null;
+    }
+
+    eventSource = new EventSource('/api/events');
+
+    eventSource.addEventListener('ready', function (evt) {
+      var payload = {};
+      try { payload = JSON.parse(evt.data || '{}'); } catch (_) {}
+      setLiveBadgeState(true, payload.clients);
+      if (typeof payload.revision === 'number' && payload.revision > state.revision) {
+        fetchServerState();
+      }
+    });
+
+    eventSource.addEventListener('presence', function (evt) {
+      try {
+        var payload = JSON.parse(evt.data || '{}');
+        setLiveBadgeState(true, payload.clients);
+      } catch (_) {}
+    });
+
+    eventSource.addEventListener('item_updated', function (evt) {
+      var payload;
+      try { payload = JSON.parse(evt.data || '{}'); } catch (_) { return; }
+
+      if (typeof payload.revision === 'number' && payload.revision <= state.revision) {
+        return;
+      }
+
+      if (typeof payload.revision === 'number') {
+        state.revision = payload.revision;
+      }
+
+      var updated = payload.item;
+      if (updated && state.batch && Array.isArray(state.batch.items)) {
+        var idx = state.batch.items.findIndex(function (x) { return x.id === updated.id; });
+        if (idx !== -1) {
+          state.batch.items[idx] = updated;
+        } else {
+          fetchServerState();
+          return;
+        }
+      }
+
+      if (payload.activityEntry) {
+        prependActivity(payload.activityEntry);
+        showToast(payload.activityEntry.summary);
+      }
+
+      renderAll();
+
+      if (updated) {
+        var rowEl = document.querySelector('tr[data-id="' + updated.id + '"]');
+        if (rowEl) {
+          rowEl.classList.add('row-highlight');
+        }
+      }
+    });
+
+    eventSource.addEventListener('state_refresh', function (evt) {
+      var payload = {};
+      try { payload = JSON.parse(evt.data || '{}'); } catch (_) {}
+
+      if (typeof payload.revision === 'number' && payload.revision <= state.revision) {
+        return;
+      }
+
+      if (payload.activityEntry && payload.activityEntry.summary) {
+        showToast(payload.activityEntry.summary);
+      }
+      fetchServerState();
+    });
+
+    eventSource.onerror = function () {
+      setLiveBadgeState(false);
+    };
   }
 
   function buildContactItem(rawContact, index, prevVariantIndex) {
@@ -171,7 +368,7 @@
     var waUrl = phoneInfo.valid ? Templates.buildWaMeUrl(phoneInfo.normalized, message) : '';
 
     return {
-      id: 'c_' + index + '_' + Date.now(),
+      id: 'c_' + index + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000),
       excelRow: rawContact.excelRow,
       nombre: rawContact.nombre,
       apellido: rawContact.apellido,
@@ -208,20 +405,39 @@
           return item;
         });
 
-        state.batch = {
+        var newBatch = {
           fileName: result.fileName,
           sheetName: result.sheetName,
           detectedColumns: result.detectedColumns,
           loadedAt: new Date().toISOString(),
           items: items
         };
+
         state.filter = 'all';
         state.search = '';
         el.searchInput.value = '';
 
-        saveStoredBatch();
-        renderAll();
-        showToast('Se cargaron ' + items.length + ' contactos desde ' + result.fileName);
+        if (state.serverMode) {
+          apiFetch('/api/batch', {
+            method: 'POST',
+            body: newBatch
+          }).then(function (resp) {
+            if (typeof resp.revision === 'number') state.revision = resp.revision;
+            state.batch = resp.batch;
+            if (resp.activityEntry) prependActivity(resp.activityEntry);
+            renderAll();
+            showToast('Se cargaron ' + items.length + ' contactos (sincronizado con todas las PCs).');
+          }).catch(function (err) {
+            if (err && err.message !== 'SESSION_EXPIRED') {
+              showAlert('No se pudo guardar la lista en el servidor: ' + err.message);
+            }
+          });
+        } else {
+          state.batch = newBatch;
+          saveStoredBatch();
+          renderAll();
+          showToast('Se cargaron ' + items.length + ' contactos desde ' + result.fileName);
+        }
       } catch (err) {
         showAlert(err && err.message ? err.message : 'No se pudo leer el archivo Excel.');
       } finally {
@@ -243,10 +459,36 @@
     if (!item) return;
 
     var nextIdx = Templates.pickRandomIndex(state.variants.length, item.variantIndex);
-    item.variantIndex = nextIdx;
-    item.message = Templates.renderMessage(state.variants[nextIdx], item);
-    item.waUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, item.message) : '';
+    var nextMessage = Templates.renderMessage(state.variants[nextIdx], item);
+    var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMessage) : '';
 
+    if (state.serverMode) {
+      apiFetch('/api/items/' + encodeURIComponent(item.id), {
+        method: 'PATCH',
+        body: {
+          variantIndex: nextIdx,
+          message: nextMessage,
+          waUrl: nextWaUrl
+        }
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (resp.item) {
+          var pos = state.batch.items.findIndex(function (x) { return x.id === resp.item.id; });
+          if (pos !== -1) state.batch.items[pos] = resp.item;
+        }
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        renderAll();
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al cambiar variante: ' + err.message);
+        }
+      });
+      return;
+    }
+
+    item.variantIndex = nextIdx;
+    item.message = nextMessage;
+    item.waUrl = nextWaUrl;
     saveStoredBatch();
     renderAll();
   }
@@ -254,20 +496,75 @@
   function rerollAllPending() {
     if (!state.batch) return;
     var prev = -1;
-    var count = 0;
+    var updates = [];
+
     state.batch.items.forEach(function (item) {
       if (item.status === 'pending') {
         var nextIdx = Templates.pickRandomIndex(state.variants.length, prev);
         prev = nextIdx;
-        item.variantIndex = nextIdx;
-        item.message = Templates.renderMessage(state.variants[nextIdx], item);
-        item.waUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, item.message) : '';
-        count += 1;
+        var nextMessage = Templates.renderMessage(state.variants[nextIdx], item);
+        var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMessage) : '';
+        updates.push({
+          id: item.id,
+          variantIndex: nextIdx,
+          message: nextMessage,
+          waUrl: nextWaUrl
+        });
+        if (!state.serverMode) {
+          item.variantIndex = nextIdx;
+          item.message = nextMessage;
+          item.waUrl = nextWaUrl;
+        }
       }
     });
+
+    if (updates.length === 0) {
+      showToast('No hay contactos pendientes para re-sortear.');
+      return;
+    }
+
+    if (state.serverMode) {
+      apiFetch('/api/batch/reroll', {
+        method: 'POST',
+        body: { updates: updates }
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (resp.batch) state.batch = resp.batch;
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        renderAll();
+        showToast('Se re-sortearon las variantes de ' + (resp.count || updates.length) + ' pendientes.');
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al re-sortear: ' + err.message);
+        }
+      });
+      return;
+    }
+
     saveStoredBatch();
     renderAll();
-    showToast('Se re-sortearon las variantes de ' + count + ' pendientes.');
+    showToast('Se re-sortearon las variantes de ' + updates.length + ' pendientes.');
+  }
+
+  function updateItemStatusOnServer(itemId, nextStatus, keepalive) {
+    return apiFetch('/api/items/' + encodeURIComponent(itemId), {
+      method: 'PATCH',
+      keepalive: Boolean(keepalive),
+      body: { status: nextStatus }
+    }).then(function (resp) {
+      if (typeof resp.revision === 'number') state.revision = resp.revision;
+      if (resp.item && state.batch) {
+        var pos = state.batch.items.findIndex(function (x) { return x.id === resp.item.id; });
+        if (pos !== -1) state.batch.items[pos] = resp.item;
+      }
+      if (resp.activityEntry) prependActivity(resp.activityEntry);
+      renderAll();
+    }).catch(function (err) {
+      if (err && err.message !== 'SESSION_EXPIRED') {
+        showToast('Error al actualizar estado: ' + err.message);
+        fetchServerState();
+      }
+    });
   }
 
   function markItemSent(itemId) {
@@ -277,6 +574,13 @@
 
     item.status = 'sent';
     item.sentAt = new Date().toISOString();
+
+    if (state.serverMode) {
+      renderAll();
+      updateItemStatusOnServer(itemId, 'sent', true);
+      return;
+    }
+
     saveStoredBatch();
     renderAll();
   }
@@ -286,7 +590,14 @@
     var item = state.batch.items.find(function (x) { return x.id === itemId; });
     if (!item || !item.phoneValid) return;
 
-    if (item.status === 'sent') {
+    var nextStatus = item.status === 'sent' ? 'pending' : 'sent';
+
+    if (state.serverMode) {
+      updateItemStatusOnServer(itemId, nextStatus, false);
+      return;
+    }
+
+    if (nextStatus === 'pending') {
       item.status = 'pending';
       item.sentAt = null;
     } else {
@@ -307,7 +618,6 @@
     if (!url) return;
 
     if (state.openMode === 'desktop') {
-      // Protocolo whatsapp:// abre directamente dentro de la misma ventana de WhatsApp Desktop
       var link = document.createElement('a');
       link.href = url;
       document.body.appendChild(link);
@@ -316,8 +626,6 @@
       return;
     }
 
-    // En navegador, wa.me y web.whatsapp.com envían Cross-Origin-Opener-Policy,
-    // por lo que el navegador no permite reutilizar esa ventana desde una página local.
     var win = window.open(url, '_blank', 'noopener,noreferrer');
     if (!win) {
       var a = document.createElement('a');
@@ -330,31 +638,71 @@
     }
   }
 
-  function openNextPending() {
-    if (!state.batch) return;
-    var nextItem = state.batch.items.find(function (item) {
-      return item.status === 'pending' && item.phoneValid && item.phoneNormalized;
-    });
-
-    if (!nextItem) {
-      showToast('No quedan contactos pendientes válidos.');
-      return;
-    }
-
-    openWhatsAppForItem(nextItem);
-    nextItem.status = 'sent';
-    nextItem.sentAt = new Date().toISOString();
-    saveStoredBatch();
-    renderAll();
-
-    // Highlight the row if visible
-    var rowEl = document.querySelector('tr[data-id="' + nextItem.id + '"]');
+  function highlightRow(itemId) {
+    var rowEl = document.querySelector('tr[data-id="' + itemId + '"]');
     if (rowEl) {
       rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
       rowEl.classList.add('row-highlight');
     }
+  }
 
-    var fullName = (nextItem.nombre + ' ' + nextItem.apellido).trim() || nextItem.phoneNormalized;
+  function openNextPending() {
+    if (!state.batch || claimingNext) return;
+    var localNext = state.batch.items.find(function (item) {
+      return item.status === 'pending' && item.phoneValid && item.phoneNormalized;
+    });
+
+    if (!localNext) {
+      showToast('No quedan contactos pendientes válidos.');
+      return;
+    }
+
+    if (state.serverMode) {
+      claimingNext = true;
+      el.btnOpenNext.disabled = true;
+
+      apiFetch('/api/items/claim-next', {
+        method: 'POST',
+        body: { preferredId: localNext.id }
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (!resp.item) {
+          fetchServerState();
+          showToast('No quedan contactos pendientes válidos.');
+          return;
+        }
+
+        var claimed = resp.item;
+        var pos = state.batch.items.findIndex(function (x) { return x.id === claimed.id; });
+        if (pos !== -1) state.batch.items[pos] = claimed;
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+
+        openWhatsAppForItem(claimed);
+        renderAll();
+        highlightRow(claimed.id);
+
+        var fullName = (claimed.nombre + ' ' + claimed.apellido).trim() || claimed.phoneNormalized;
+        showToast('WhatsApp preparado para ' + fullName);
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al tomar el siguiente contacto: ' + err.message);
+          fetchServerState();
+        }
+      }).finally(function () {
+        claimingNext = false;
+        renderStats();
+      });
+      return;
+    }
+
+    openWhatsAppForItem(localNext);
+    localNext.status = 'sent';
+    localNext.sentAt = new Date().toISOString();
+    saveStoredBatch();
+    renderAll();
+    highlightRow(localNext.id);
+
+    var fullName = (localNext.nombre + ' ' + localNext.apellido).trim() || localNext.phoneNormalized;
     showToast('WhatsApp preparado para ' + fullName);
   }
 
@@ -432,7 +780,7 @@
     el.progressBar.style.width = pct + '%';
     el.progressText.textContent = sent + ' de ' + validTotal + ' válidos enviados (' + pct + '%)';
 
-    el.btnOpenNext.disabled = pending === 0;
+    el.btnOpenNext.disabled = pending === 0 || claimingNext;
     el.btnOpenNext.textContent = pending > 0
       ? 'Abrir siguiente pendiente (' + pending + ')'
       : 'Todos los pendientes enviados';
@@ -594,7 +942,7 @@
       if (item.sentAt) {
         var timeSpan = document.createElement('span');
         timeSpan.className = 'status-time';
-        timeSpan.textContent = formatTime(item.sentAt);
+        timeSpan.textContent = formatShortTime(item.sentAt);
         tdStatus.appendChild(timeSpan);
       }
       tr.appendChild(tdStatus);
@@ -640,11 +988,50 @@
     el.contactsTbody.appendChild(fragment);
   }
 
+  function renderActivity() {
+    if (!el.activitySection) return;
+    if (!state.serverMode || !state.activity || state.activity.length === 0) {
+      el.activitySection.classList.add('hidden');
+      return;
+    }
+
+    el.activitySection.classList.remove('hidden');
+    el.activityCountBadge.textContent = String(state.activity.length);
+    el.activityLatestText.textContent = 'Último evento: ' + formatTime(state.activity[0].createdAt);
+
+    el.activityList.innerHTML = '';
+    var fragment = document.createDocumentFragment();
+
+    state.activity.forEach(function (entry) {
+      var li = document.createElement('li');
+      li.className = 'activity-item';
+      if (entry.eventType === 'item_sent') li.classList.add('activity-sent');
+      else if (entry.eventType === 'item_pending') li.classList.add('activity-pending');
+      else if (entry.eventType === 'batch_loaded' || entry.eventType === 'batch_cleared') li.classList.add('activity-batch');
+
+      var timeSpan = document.createElement('span');
+      timeSpan.className = 'activity-time';
+      timeSpan.textContent = formatTime(entry.createdAt);
+      li.appendChild(timeSpan);
+
+      var textSpan = document.createElement('span');
+      textSpan.className = 'activity-text';
+      textSpan.textContent = entry.summary;
+      li.appendChild(textSpan);
+
+      fragment.appendChild(li);
+    });
+
+    el.activityList.appendChild(fragment);
+  }
+
   function renderAll() {
     el.variantCountBadge.textContent = String(state.variants.length);
     if (el.openModeSelect) {
       el.openModeSelect.value = state.openMode;
     }
+
+    renderActivity();
 
     if (!state.batch) {
       el.uploadSection.classList.remove('hidden');
@@ -693,24 +1080,56 @@
       return;
     }
 
-    state.variants = parsed;
-    saveStoredVariants();
-
-    // Update pending items with new variants
+    var pendingUpdates = [];
     if (state.batch) {
       var prev = -1;
       state.batch.items.forEach(function (item) {
         if (item.status === 'pending') {
-          var nextIdx = Templates.pickRandomIndex(state.variants.length, prev);
+          var nextIdx = Templates.pickRandomIndex(parsed.length, prev);
           prev = nextIdx;
-          item.variantIndex = nextIdx;
-          item.message = Templates.renderMessage(state.variants[nextIdx], item);
-          item.waUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, item.message) : '';
+          var nextMsg = Templates.renderMessage(parsed[nextIdx], item);
+          var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMsg) : '';
+          pendingUpdates.push({
+            id: item.id,
+            variantIndex: nextIdx,
+            message: nextMsg,
+            waUrl: nextWaUrl
+          });
+          if (!state.serverMode) {
+            item.variantIndex = nextIdx;
+            item.message = nextMsg;
+            item.waUrl = nextWaUrl;
+          }
         }
       });
-      saveStoredBatch();
     }
 
+    if (state.serverMode) {
+      apiFetch('/api/variants', {
+        method: 'PUT',
+        body: {
+          variants: parsed,
+          pendingUpdates: pendingUpdates
+        }
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        state.variants = resp.variants || parsed;
+        if (resp.batch) state.batch = resp.batch;
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        closeTemplatesModal();
+        renderAll();
+        showToast('Se guardaron ' + state.variants.length + ' variantes para todas las PCs.');
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al guardar variantes: ' + err.message);
+        }
+      });
+      return;
+    }
+
+    state.variants = parsed;
+    saveStoredVariants();
+    saveStoredBatch();
     closeTemplatesModal();
     renderAll();
     showToast('Se guardaron ' + parsed.length + ' variantes.');
@@ -759,6 +1178,23 @@
 
   el.btnClearBatch.addEventListener('click', function () {
     if (!state.batch) return;
+
+    if (state.serverMode) {
+      apiFetch('/api/batch', { method: 'DELETE' }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        state.batch = null;
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        showAlert('');
+        renderAll();
+        showToast('Lista limpiada en todas las PCs.');
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al limpiar la lista: ' + err.message);
+        }
+      });
+      return;
+    }
+
     state.batch = null;
     saveStoredBatch();
     showAlert('');
@@ -811,7 +1247,7 @@
   el.btnRestoreDefaults.addEventListener('click', function () {
     el.templatesTextarea.value = Templates.serializeVariants(Templates.DEFAULT_VARIANTS);
     updateModalVariantCount();
-    showToast('Se cargaron las 50 variantes originales.');
+    showToast('Se cargaron las ' + Templates.DEFAULT_VARIANTS.length + ' variantes originales.');
   });
 
   el.templatesModal.addEventListener('click', function (e) {
@@ -826,47 +1262,56 @@
     }
   });
 
-  // Session detection & logout (visible only when served by the auth backend)
-  function initAuthControls() {
-    if (!el.btnLogout) return;
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && state.serverMode) {
+      fetchServerState();
+    }
+  });
+
+  // Session detection, logout & realtime server bootstrap
+  function initServerIntegration() {
     if (window.location.protocol !== 'http:' && window.location.protocol !== 'https:') return;
 
     fetch('/api/me', {
       method: 'GET',
-      headers: { Accept: 'application/json' },
-      credentials: 'same-origin'
-    })
-      .then(function (res) {
-        if (!res.ok) return null;
-        return res.json().catch(function () { return null; });
-      })
-      .then(function (data) {
-        if (data && data.authenticated) {
-          el.btnLogout.classList.remove('hidden');
-          if (data.username) {
-            el.btnLogout.title = 'Sesión iniciada como ' + data.username;
-          }
-        }
-      })
-      .catch(function () {
-        // En modo local sin backend (abrir_app.bat) el botón permanece oculto
-      });
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (res) {
+      if (!res.ok) return null;
+      return res.json();
+    }).then(function (info) {
+      if (!info || !info.authenticated) return;
 
-    el.btnLogout.addEventListener('click', function () {
-      el.btnLogout.disabled = true;
-      fetch('/api/logout', {
-        method: 'POST',
-        headers: { Accept: 'application/json' },
-        credentials: 'same-origin'
-      })
-        .catch(function () {})
-        .finally(function () {
-          window.location.replace('/login');
+      if (el.btnLogout) {
+        el.btnLogout.classList.remove('hidden');
+        el.btnLogout.addEventListener('click', function () {
+          el.btnLogout.disabled = true;
+          if (eventSource) {
+            try { eventSource.close(); } catch (_) {}
+          }
+          fetch('/api/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Accept': 'application/json' }
+          }).finally(function () {
+            window.location.replace('/login');
+          });
         });
+      }
+
+      if (info.realtime) {
+        state.serverMode = true;
+        setLiveBadgeState(false);
+        fetchServerState().then(function () {
+          connectSse();
+        });
+      }
+    }).catch(function () {
+      // Sin backend auth (modo abrir_app.bat / local): continuar con localStorage
     });
   }
 
   // Initial render
   renderAll();
-  initAuthControls();
+  initServerIntegration();
 })();

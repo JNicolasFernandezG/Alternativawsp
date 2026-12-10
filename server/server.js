@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const { createStore } = require('./db');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -41,11 +42,14 @@ const PORT = Number.parseInt(process.env.PORT || '8080', 10);
 const HOST = process.env.HOST || '0.0.0.0';
 const AUTH_USER = (process.env.AUTH_USER || '').trim();
 const AUTH_PASS = process.env.AUTH_PASS || '';
+const DB_PATH = (process.env.DB_PATH || '').trim() || path.join(ROOT_DIR, 'data', 'alternativawsp.db');
 
 if (!AUTH_USER || !AUTH_PASS) {
   console.error('[ERROR] Faltan AUTH_USER o AUTH_PASS en las variables de entorno (.env).');
   process.exit(1);
 }
+
+const store = createStore(DB_PATH);
 
 const rawTtlHours = Number.parseFloat(process.env.SESSION_TTL_HOURS || '12');
 const SESSION_TTL_HOURS = Number.isFinite(rawTtlHours)
@@ -74,6 +78,10 @@ const SECURITY_HEADERS = {
 };
 
 const MAX_URL_LENGTH = 2048;
+const MAX_BATCH_BODY_BYTES = 10 * 1024 * 1024; // 10 MB para planillas grandes
+const MAX_JSON_BODY_BYTES = 2 * 1024 * 1024;
+const MAX_SSE_CLIENTS = 50;
+
 const SUSPICIOUS_PATH_RE = new RegExp(
   '(^|/)\\.' +
   '|\\.\\.' +
@@ -81,7 +89,7 @@ const SUSPICIOUS_PATH_RE = new RegExp(
   '|//' +
   '|%2e%2e|%5c|%00' +
   '|/(admin|config|debug|phpinfo|phpmyadmin|wp-admin|wp-login|proc|etc)(/|$)' +
-  '|(config\\.json|settings\\.py|secrets\\.|dockerfile|docker-compose|package\\.json|server\\.js|bash_history|etc/passwd|etc/shadow|windows/system32)',
+  '|(config\\.json|settings\\.py|secrets\\.|dockerfile|docker-compose|package\\.json|server\\.js|db\\.js|bash_history|etc/passwd|etc/shadow|windows/system32)',
   'i'
 );
 
@@ -103,8 +111,8 @@ function isSuspiciousRequest(rawUrl, pathname) {
 // Lista explícita de archivos servibles (evita exponer .env, server/, Dockerfile, etc.)
 const ASSET_MANIFEST = [
   { url: '/login', file: 'login.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: true },
-  { url: '/styles.css', file: 'styles.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=86400', isPublic: true },
-  { url: '/js/login.js', file: 'js/login.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=86400', isPublic: true },
+  { url: '/styles.css', file: 'styles.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=3600', isPublic: true },
+  { url: '/js/login.js', file: 'js/login.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=3600', isPublic: true },
 
   { url: '/', file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
   { url: '/index.html', file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
@@ -128,6 +136,42 @@ for (const entry of ASSET_MANIFEST) {
     isPublic: entry.isPublic
   });
 }
+
+// Canal SSE para sincronización en tiempo real entre PCs conectadas
+const sseClients = new Set();
+
+function broadcastSse(eventName, payload) {
+  if (sseClients.size === 0) return;
+  const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(serialized);
+    } catch (_) {
+      sseClients.delete(client);
+      try {
+        client.end();
+      } catch (__) {
+        // Ignore
+      }
+    }
+  }
+}
+
+function broadcastPresence() {
+  broadcastSse('presence', { clients: sseClients.size });
+}
+
+const sseHeartbeatTimer = setInterval(() => {
+  if (sseClients.size === 0) return;
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.write(': ping\n\n');
+    } catch (_) {
+      sseClients.delete(client);
+    }
+  }
+}, 25000);
+sseHeartbeatTimer.unref();
 
 // Protección simple contra fuerza bruta en /api/login
 const RATE_LIMIT_MAX_ATTEMPTS = 10;
@@ -315,6 +359,12 @@ function readRequestBody(req, maxBytes) {
   });
 }
 
+async function readJsonBody(req, maxBytes) {
+  const raw = await readRequestBody(req, maxBytes);
+  if (!raw || !raw.trim()) return {};
+  return JSON.parse(raw);
+}
+
 function parseLoginPayload(rawBody, contentType) {
   const ct = String(contentType || '').toLowerCase();
   if (ct.includes('application/json')) {
@@ -460,9 +510,233 @@ function handleLogout(req, res) {
   return sendJson(res, 200, { ok: true }, { 'Set-Cookie': clearCookie });
 }
 
+function handleSseStream(req, res) {
+  if (sseClients.size >= MAX_SSE_CLIENTS) {
+    return sendEmpty(res, 503);
+  }
+
+  req.setTimeout(0);
+  res.setTimeout(0);
+
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-store, must-revalidate',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no'
+  });
+
+  if (typeof res.flushHeaders === 'function') {
+    res.flushHeaders();
+  }
+
+  sseClients.add(res);
+  const state = store.getFullState();
+  res.write(`event: ready\ndata: ${JSON.stringify({ revision: state.revision, clients: sseClients.size })}\n\n`);
+  broadcastPresence();
+
+  req.on('close', () => {
+    sseClients.delete(res);
+    broadcastPresence();
+  });
+}
+
+async function handleApiRequest(req, res, pathname) {
+  // Endpoints de solo lectura
+  if (pathname === '/api/me' && req.method === 'GET') {
+    return sendJson(res, 200, { authenticated: true, realtime: true });
+  }
+
+  if (pathname === '/api/state' && req.method === 'GET') {
+    const state = store.getFullState();
+    return sendJson(res, 200, {
+      ok: true,
+      clients: sseClients.size,
+      ...state
+    });
+  }
+
+  if (pathname === '/api/events' && req.method === 'GET') {
+    handleSseStream(req, res);
+    return;
+  }
+
+  // Endpoints de escritura: exigir protección anti-CSRF SameOrigin
+  if (!isValidSameOrigin(req)) {
+    return sendEmpty(res, 403);
+  }
+
+  if (pathname === '/api/batch' && req.method === 'POST') {
+    let body;
+    try {
+      body = await readJsonBody(req, MAX_BATCH_BODY_BYTES);
+    } catch (err) {
+      return sendEmpty(res, err && err.statusCode === 413 ? 413 : 400);
+    }
+
+    if (!body || !Array.isArray(body.items) || body.items.length === 0) {
+      return sendJson(res, 400, { ok: false, error: 'El lote no contiene contactos.' });
+    }
+
+    const result = store.replaceBatch(body);
+    broadcastSse('state_refresh', {
+      reason: 'batch_loaded',
+      revision: result.revision,
+      activityEntry: result.activityEntry
+    });
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      batch: result.batch,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  if (pathname === '/api/batch' && req.method === 'DELETE') {
+    const result = store.clearBatch();
+    broadcastSse('state_refresh', {
+      reason: 'batch_cleared',
+      revision: result.revision,
+      activityEntry: result.activityEntry
+    });
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  if (pathname === '/api/batch/reroll' && req.method === 'POST') {
+    let body;
+    try {
+      body = await readJsonBody(req, MAX_BATCH_BODY_BYTES);
+    } catch (err) {
+      return sendEmpty(res, err && err.statusCode === 413 ? 413 : 400);
+    }
+
+    if (!body || !Array.isArray(body.updates)) {
+      return sendJson(res, 400, { ok: false, error: 'Formato inválido.' });
+    }
+
+    const result = store.bulkUpdateItemVariants(body.updates);
+    broadcastSse('state_refresh', {
+      reason: 'batch_rerolled',
+      revision: result.revision,
+      activityEntry: result.activityEntry
+    });
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      count: result.count,
+      batch: result.batch,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  if (pathname === '/api/items/claim-next' && req.method === 'POST') {
+    let body = {};
+    try {
+      body = await readJsonBody(req, 4096);
+    } catch (_) {
+      return sendEmpty(res, 400);
+    }
+
+    const result = store.claimNextPending(body && body.preferredId);
+    if (result.item) {
+      broadcastSse('item_updated', {
+        revision: result.revision,
+        item: result.item,
+        activityEntry: result.activityEntry
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      item: result.item,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  const itemMatch = pathname.match(/^\/api\/items\/([^/]+)$/);
+  if (itemMatch && req.method === 'PATCH') {
+    let itemId;
+    try {
+      itemId = decodeURIComponent(itemMatch[1]);
+    } catch (_) {
+      return sendEmpty(res, 400);
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req, 65536);
+    } catch (err) {
+      return sendEmpty(res, err && err.statusCode === 413 ? 413 : 400);
+    }
+
+    const result = store.updateItem(itemId, body || {});
+    if (!result) {
+      return sendEmpty(res, 404);
+    }
+    if (result.invalid) {
+      return sendJson(res, 400, { ok: false, error: 'Contacto con teléfono inválido.' });
+    }
+
+    if (result.activityEntry) {
+      broadcastSse('item_updated', {
+        revision: result.revision,
+        item: result.item,
+        activityEntry: result.activityEntry
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      item: result.item,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  if (pathname === '/api/variants' && req.method === 'PUT') {
+    let body;
+    try {
+      body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+    } catch (err) {
+      return sendEmpty(res, err && err.statusCode === 413 ? 413 : 400);
+    }
+
+    if (!body || !Array.isArray(body.variants) || body.variants.length === 0) {
+      return sendJson(res, 400, { ok: false, error: 'Ingresá al menos una variante.' });
+    }
+
+    const result = store.saveVariants(body.variants, body.pendingUpdates || []);
+    broadcastSse('state_refresh', {
+      reason: 'variants_updated',
+      revision: result.revision,
+      activityEntry: result.activityEntry
+    });
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      variants: result.variants,
+      batch: result.batch,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  return sendEmpty(res, 404);
+}
+
+const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']);
+
 const server = http.createServer((req, res) => {
   try {
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'POST') {
+    if (!ALLOWED_METHODS.has(req.method)) {
       return sendEmpty(res, 405);
     }
 
@@ -496,7 +770,7 @@ const server = http.createServer((req, res) => {
       return sendEmpty(res, 204);
     }
 
-    // Endpoints de autenticación
+    // Endpoints de autenticación públicos
     if (pathname === '/api/login' && req.method === 'POST') {
       handleLogin(req, res).catch(() => {
         if (!res.headersSent) {
@@ -513,11 +787,17 @@ const server = http.createServer((req, res) => {
 
     const session = verifySession(req);
 
-    if (pathname === '/api/me' && req.method === 'GET') {
+    // Endpoints de la API compartida (todos requieren sesión válida)
+    if (pathname.startsWith('/api/')) {
       if (!session) {
         return sendEmpty(res, 401);
       }
-      return sendJson(res, 200, { authenticated: true });
+      handleApiRequest(req, res, pathname).catch(() => {
+        if (!res.headersSent) {
+          sendEmpty(res, 500);
+        }
+      });
+      return;
     }
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
@@ -559,15 +839,28 @@ server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 
 server.listen(PORT, HOST, () => {
-  console.log(`[INFO] Alternativawsp escuchando en http://${HOST}:${PORT}`);
+  console.log(`[INFO] Alternativawsp escuchando en http://${HOST}:${PORT} (SQLite: ${store.dbPath})`);
 });
 
 function shutdown(signal) {
   console.log(`[INFO] Recibido ${signal}, cerrando servidor...`);
+  clearInterval(sseHeartbeatTimer);
+  for (const client of Array.from(sseClients)) {
+    try {
+      client.end();
+    } catch (_) {
+      // Ignore
+    }
+  }
+  sseClients.clear();
   server.close(() => {
+    store.close();
     process.exit(0);
   });
-  setTimeout(() => process.exit(0), 5000).unref();
+  setTimeout(() => {
+    store.close();
+    process.exit(0);
+  }, 5000).unref();
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
