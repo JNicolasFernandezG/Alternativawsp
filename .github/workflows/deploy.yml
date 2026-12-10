@@ -14,8 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Reemplazar por la ruta real donde está clonado el repo en el servidor Linux
-  DEPLOY_DIR: /home/tu-usuario/Alternativawsp
+  DEPLOY_DIR: /home/serverportable/Documentos/MasivoWSP/Alternativawsp
 
 jobs:
   deploy:
