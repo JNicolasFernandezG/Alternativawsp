@@ -382,7 +382,7 @@ function Handle-Open {
   }
 
   $encodedText = ConvertTo-StrictUrlEncoded -Text $text
-  $waUrl = "https://wa.me/$phone?text=$encodedText"
+  $waUrl = 'https://wa.me/' + $phone + '?text=' + $encodedText
 
   # Validacion defensiva final: la URL solo contiene ASCII seguro (sin comillas ni metacaracteres)
   if ($waUrl -notmatch '^https://wa\.me/\d{8,16}\?text=[A-Za-z0-9%._~-]*$') {
