@@ -1,42 +1,124 @@
 # Alternativawsp · Generador wa.me para Asistodo
 
-Aplicación web local (sin servidor, sin Docker ni instalación) para cargar un archivo Excel de contactos y preparar enlaces directos `https://wa.me/...` con variantes de mensajes elegidas automáticamente.
+Aplicación web hecha en **JavaScript** (HTML + CSS + JS vanilla) con un **mini backend opcional en Node.js sin dependencias externas**, diseñada para cargar planillas Excel/CSV de contactos y generar enlaces listos para abrir chats de WhatsApp con variantes de mensaje asignadas automáticamente.
 
-## Cómo usar
+Puede usarse **100% en local sin instalar nada** (vía PowerShell en Windows) o desplegarse en un servidor con **login, endurecimiento HTTP y Docker**.
 
-1. Hacé doble clic en **`abrir_app.bat`** (levanta un servidor local en `http://127.0.0.1:4173` usando PowerShell nativo de Windows, sin instalar nada, y abre el navegador automáticamente).
-   - *(También podés abrir [`index.html`](index.html) directo con doble clic, pero con `abrir_app.bat` Chrome/Edge te permite marcar "Permitir siempre abrir WhatsApp" una sola vez para usar con RPA).*
-2. Arrastrá o seleccioná un archivo `.xlsx`, `.xls` o `.csv` que incluya las columnas **`apellido`**, **`nombre`** y **`telefono`** (sin importar el orden, las mayúsculas/tildes ni si hay otras columnas extra).
-3. La app:
-   - Detecta automáticamente las 3 columnas e ignora el resto.
-   - Normaliza los teléfonos de Argentina al formato `549...` (limpiando `+`, espacios, guiones, `0` inicial y `15`).
-   - Asigna al azar una de las **50 variantes** de mensaje a cada contacto (sin repetir dos seguidas) completando `{{nombre}}` y `{{apellido}}`.
-   - Genera el enlace `wa.me` listo para abrir.
-4. Hacé clic en **Abrir WhatsApp** en cada fila (o usá **Abrir siguiente pendiente**) para abrir el chat con el mensaje precargado y marcar automáticamente el contacto como **Enviado**.
+---
 
-## Estructura
+## Arquitectura y tecnologías
 
-- `index.html` — Panel principal (incluye botón **Cerrar sesión** cuando se sirve con Docker/Node).
-- `login.html` y `js/login.js` — Pantalla de inicio de sesión.
-- `styles.css` — Estilos del panel y del login.
-- `js/templates.js` — 50 variantes predeterminadas (sin `{{documento}}`), renderizado y armado de `wa.me`.
+- **Frontend (navegador)**: HTML5, CSS3 y JavaScript puro (sin frameworks ni compilación). Incluye [SheetJS](vendor/xlsx.full.min.js) localmente para leer/generar Excel 100% offline.
+- **Mini backend ([`server/server.js`](server/server.js))**: servidor HTTP en **Node.js puro** usando únicamente módulos nativos (`node:http`, `node:fs`, `node:path`, `node:crypto`, `node:zlib`). Se encarga únicamente de:
+  - Autenticación por credenciales en `.env` (`POST /api/login`, `POST /api/logout`, `GET /api/me`).
+  - Sesiones con cookies `HttpOnly` + `SameSite=Lax` firmadas con **HMAC-SHA256**.
+  - Servir los archivos estáticos habilitados en lista blanca con compresión `gzip`.
+  - Healthcheck en `GET /healthz`.
+- **Privacidad de datos**: el procesamiento de los archivos Excel/CSV, la normalización de teléfonos y el seguimiento de estados (`Pendiente` / `Enviado`) ocurren **exclusivamente en el navegador** (persistido en `localStorage`). El backend no almacena contactos ni usa base de datos.
+- **Dependencias**: **no requiere `npm install`** (no hay `package.json` ni `node_modules`).
+
+---
+
+## Funcionalidades principales
+
+- Carga de archivos `.xlsx`, `.xls` o `.csv` (drag & drop o selector) y descarga de un **Excel de ejemplo**.
+- Detección automática y flexible de las columnas **`apellido`**, **`nombre`** y **`telefono`** (sin importar el orden, mayúsculas, tildes ni columnas adicionales).
+- Normalización automática de teléfonos argentinos al formato `549...` (limpia `+`, espacios, guiones, `0` inicial y `15`).
+- Asignación aleatoria de **50 variantes de mensaje** editables (evitando repetir dos seguidas) completando `{{nombre}}` y `{{apellido}}`.
+- Tres modos de apertura de WhatsApp: **WhatsApp Desktop**, **`wa.me`** (pestaña nueva) y **WhatsApp Web**.
+- Filtros (`Todos`, `Pendientes`, `Enviados`, `Con error`), buscador, botón **Abrir siguiente pendiente** y **Re-sortear pendientes**.
+
+---
+
+## Cómo ejecutar
+
+### Opción 1 · Uso local en Windows (sin login ni instalación)
+
+1. Hacé doble clic en **`abrir_app.bat`**.
+2. Levanta un servidor local en `http://127.0.0.1:4173` usando PowerShell nativo de Windows (`scripts/server.ps1`) y abre el navegador automáticamente.
+   - *(También podés abrir [`index.html`](index.html) directamente, pero usar `abrir_app.bat` permite marcar "Permitir siempre abrir WhatsApp" una sola vez en Chrome/Edge, ideal para flujos con RPA).*
+
+### Opción 2 · Ejecución directa con Node.js (con login, sin `npm install`)
+
+Requiere únicamente **Node.js** (v18 o superior; probado en Node 22).
+
+1. Copiá `.env.example` a `.env` y configurá tus credenciales y secreto:
+   ```bash
+   cp .env.example .env
+   ```
+2. Iniciá el servidor:
+   ```bash
+   node server/server.js
+   ```
+3. Abrí `http://localhost:8080` (o el `PORT` configurado en `.env`).
+
+### Opción 3 · Despliegue con Docker Compose (puerto 8084, recomendado para producción)
+
+Requiere únicamente **Docker** y **Docker Compose**.
+
+1. Copiá `.env.example` a `.env` y completá `AUTH_USER`, `AUTH_PASS` y `SESSION_SECRET`.
+2. Construí y levantá el contenedor:
+   ```bash
+   docker compose up -d --build
+   ```
+
+La aplicación queda disponible en `http://<host>:8084` (redirige a `/login` si no hay sesión activa y expone `/healthz` devolviendo `200 ok`).
+
+- Si el reverse proxy (Nginx) corre en la **misma máquina**, podés restringir el puerto en `docker-compose.yml` a `"127.0.0.1:8084:8080"`.
+- Cuando Nginx termina HTTPS y reenvía `X-Forwarded-Proto: https`, la cookie activa automáticamente el atributo `Secure` (`COOKIE_SECURE=auto`).
+
+---
+
+## Variables de entorno (`.env`)
+
+| Variable | Requerida | Por defecto | Descripción |
+| --- | :---: | --- | --- |
+| `AUTH_USER` | Sí | — | Usuario habilitado para iniciar sesión. |
+| `AUTH_PASS` | Sí | — | Contraseña del usuario. |
+| `SESSION_SECRET` | Recomendada | Aleatorio en memoria | Clave larga (>= 16 caracteres) para firmar las cookies HMAC-SHA256. |
+| `SESSION_TTL_HOURS` | No | `12` | Duración de la sesión en horas (rango permitido: `1` a `720`). |
+| `COOKIE_SECURE` | No | `auto` | Atributo `Secure` de la cookie (`auto`, `true` o `false`). |
+| `PORT` | No | `8080` | Puerto interno donde escucha Node.js (Docker mapea `8084:8080`). |
+| `HOST` | No | `0.0.0.0` | Interfaz de red donde escucha el servidor. |
+
+---
+
+## Seguridad implementada
+
+- **Servidor HTTP endurecido (fail-closed)**:
+  - Lista blanca explícita de recursos servibles (`ASSET_MANIFEST`); archivos internos (`.env`, `server/`, `Dockerfile`, etc.) nunca se exponen.
+  - Respuestas opacas `404` sin cuerpo ante rutas sospechosas, dotfiles o intentos de *path traversal*.
+  - Validación de credenciales en tiempo constante (`crypto.timingSafeEqual`).
+  - *Rate limiting* en `/api/login` (máximo 10 intentos fallidos cada 15 minutos por IP).
+  - Protección básica anti-CSRF verificando `Sec-Fetch-Site` y cookies `SameSite=Lax`.
+  - Cabeceras de seguridad: `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` y `Permissions-Policy`.
+- **Contenedor Docker endurecido**:
+  - Imagen liviana `node:22-alpine` ejecutada con usuario sin privilegios (`appuser`).
+  - Sistema de archivos en modo solo lectura (`read_only: true`), `tmpfs` acotado en `/tmp`, `cap_drop: ALL`, `no-new-privileges: true` y límites de CPU/RAM (`0.50` CPU / `256M` RAM).
+
+---
+
+## Despliegue automático (CI/CD)
+
+El repositorio incluye [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) para desplegar automáticamente al hacer `push` a `main` (o manualmente con `workflow_dispatch`) mediante un **runner `self-hosted`** en el servidor Linux:
+
+1. Actualizá `DEPLOY_DIR` en `.github/workflows/deploy.yml` con la ruta real del repositorio en el servidor.
+2. Configurá el secreto `ENV_PROD` en GitHub Actions con el contenido completo del archivo `.env`.
+3. En cada despliegue, el workflow sincroniza `origin/main`, escribe `.env` temporalmente con permisos `600`, ejecuta `docker compose up -d --build --remove-orphans`, elimina `.env` del disco mediante `trap` al finalizar y limpia imágenes obsoletas.
+
+---
+
+## Estructura del proyecto
+
+- `index.html` — Panel principal (muestra **Cerrar sesión** cuando se ejecuta detrás de Node/Docker).
+- `login.html` y `js/login.js` — Pantalla y lógica de inicio de sesión.
+- `styles.css` — Estilos del panel principal y del login.
+- `js/templates.js` — 50 variantes predeterminadas, renderizado de plantillas y armado de enlaces de WhatsApp.
 - `js/phone.js` — Normalización de números telefónicos argentinos a `549...`.
-- `js/excel.js` — Lectura de archivos Excel/CSV y detección flexible de columnas.
+- `js/excel.js` — Lectura/generación de archivos Excel/CSV y detección flexible de columnas.
 - `js/app.js` — Interfaz interactiva, filtros, seguimiento Enviado/Pendiente y persistencia en `localStorage`.
-- `vendor/xlsx.full.min.js` — SheetJS incluido localmente para funcionar 100% offline.
-- `server/server.js` — Servidor Node.js sin dependencias externas con login por `.env`, cookies `HttpOnly` firmadas (HMAC-SHA256), headers de seguridad y rate limit ante intentos fallidos.
-- `Dockerfile`, `docker-compose.yml` y `.env.example` — Empaquetado en contenedor `node:22-alpine` sin root escuchando en el puerto `8084`.
-
-## Despliegue con Docker (puerto 8084)
-
-1. Copiá `.env.example` a `.env` (o editá el `.env` existente) con `AUTH_USER`, `AUTH_PASS` y un `SESSION_SECRET` aleatorio.
-2. Levantá el contenedor:
-
-```bash
-docker compose up -d --build
-```
-
-La app queda escuchando en `http://<host>:8084` (redirige a `/login` si no hay sesión activa y responde `200 ok` en `/healthz` para el healthcheck).
-
-- Si el Nginx de entrada (router/proxy reverso) corre en la **misma máquina**, podés cambiar el mapeo en `docker-compose.yml` a `"127.0.0.1:8084:8080"`.
-- Cuando el Nginx de entrada sirve HTTPS y reenvía el header `X-Forwarded-Proto: https`, la cookie de sesión activa automáticamente el flag `Secure` (`COOKIE_SECURE=auto`).
+- `vendor/xlsx.full.min.js` — SheetJS empaquetado localmente para funcionar sin internet.
+- `server/server.js` — Mini backend Node.js sin dependencias externas (auth, cookies firmadas, headers y hardening HTTP).
+- `abrir_app.bat` y `scripts/server.ps1` — Lanzador local para Windows basado en PowerShell sin instalación.
+- `Dockerfile`, `docker-compose.yml`, `.dockerignore` y `.env.example` — Configuración de contenedor y variables de entorno.
+- `.github/workflows/deploy.yml` — Pipeline de despliegue automático con GitHub Actions y Docker Compose.
