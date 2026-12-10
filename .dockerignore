@@ -6,6 +6,7 @@
 README.md
 abrir_app.bat
 scripts/
+puente-adb/
 Dockerfile
 docker-compose.yml
 .dockerignore

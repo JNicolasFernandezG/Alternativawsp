@@ -28,7 +28,7 @@ Puede usarse **100% en local sin instalar nada** (vía PowerShell en Windows) o 
 - Normalización automática de teléfonos argentinos al formato `549...` (limpia `+`, espacios, guiones, `0` inicial, `15` y prefijos duplicados).
 - Asignación aleatoria de **100 variantes de mensaje** editables (60 de aviso de deuda/saldo, 20 de solicitud de contacto y 20 de continuidad de servicios, evitando repetir dos seguidas) completando `{{nombre}}` y `{{apellido}}`.
 - Sincronización en vivo entre PCs (con indicador **En vivo** y registro de **Actividad reciente**).
-- Tres modos de apertura de WhatsApp: **WhatsApp Desktop**, **`wa.me`** (pestaña nueva) y **WhatsApp Web**.
+- Cuatro modos de apertura de WhatsApp: **WhatsApp Desktop**, **`wa.me`** (pestaña nueva), **WhatsApp Web** y **Celular USB (ADB)** (abre el chat directo en un Android conectado por USB en la PC del operador sin abrir pestañas).
 - Filtros (`Todos`, `Pendientes`, `Enviados`, `Con error`), buscador, botón **Abrir siguiente pendiente** y **Re-sortear pendientes**.
 
 ---
@@ -69,6 +69,17 @@ La aplicación queda disponible en `http://<host>:8084` (redirige a `/login` si 
 
 - Si el reverse proxy (Nginx) corre en la **misma máquina**, podés restringir el puerto en `docker-compose.yml` a `"127.0.0.1:8084:8080"`.
 - Cuando Nginx termina HTTPS y reenvía `X-Forwarded-Proto: https`, la cookie activa automáticamente el atributo `Secure` (`COOKIE_SECURE=auto`).
+
+### Modo Celular USB (ADB) en Windows (con `scrcpy`)
+
+Cuando la app corre en un servidor Linux remoto y el operador tiene un celular Android conectado por USB a su PC Windows (por ejemplo usando `scrcpy` + Depuración por USB):
+
+1. En la PC Windows, ejecutá **`puente-adb\iniciar_puente_adb.bat`** (levanta un puente HTTP local solo en `127.0.0.1:8787`, sin dependencias, y detecta automáticamente `adb.exe` en el `PATH` o en WinGet `scrcpy`).
+2. *(Opcional)* Abrí `scrcpy` para ver la pantalla del teléfono en Windows.
+3. En la web de Alternativawsp, elegí **Abrir con: `Celular USB (ADB)`** y verificá que el indicador muestre **Celular USB conectado**.
+4. Cada clic en **Abrir en celular** o **Abrir siguiente pendiente** abre el chat directo en WhatsApp del celular (`com.whatsapp` o `com.whatsapp.w4b`) y marca el contacto como **Enviado** únicamente si el puente responde `200 OK`.
+
+Ver detalles completos en [`puente-adb/README.md`](puente-adb/README.md).
 
 ---
 
@@ -123,5 +134,6 @@ El repositorio incluye [`.github/workflows/deploy.yml`](.github/workflows/deploy
 - `vendor/xlsx.full.min.js` — SheetJS empaquetado localmente para funcionar sin internet.
 - `server/server.js` — Mini backend Node.js sin dependencias externas (auth, cookies firmadas, headers y hardening HTTP).
 - `abrir_app.bat` y `scripts/server.ps1` — Lanzador local para Windows basado en PowerShell sin instalación.
+- `puente-adb/` (`iniciar_puente_adb.bat`, `puente_adb.ps1`, `README.md`) — Puente HTTP local (`127.0.0.1:8787`) para abrir chats directamente en un celular Android conectado por USB vía ADB.
 - `Dockerfile`, `docker-compose.yml`, `.dockerignore` y `.env.example` — Configuración de contenedor y variables de entorno.
 - `.github/workflows/deploy.yml` — Pipeline de despliegue automático con GitHub Actions y Docker Compose.

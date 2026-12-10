@@ -127,12 +127,41 @@
                 <option value="desktop">WhatsApp Desktop (misma app)</option>
                 <option value="wame">wa.me (pestaña nueva)</option>
                 <option value="web">WhatsApp Web (pestaña nueva)</option>
+                <option value="adb">Celular USB (ADB)</option>
               </select>
             </label>
             <input type="search" id="searchInput" class="search-input" placeholder="Buscar por nombre, apellido o teléfono...">
             <button type="button" id="btnOpenNext" class="btn btn-whatsapp">
               Abrir siguiente pendiente
             </button>
+          </div>
+        </div>
+
+        <!-- ADB bridge status & settings (visible only in Celular USB ADB mode) -->
+        <div id="adbPanel" class="adb-panel hidden" aria-live="polite">
+          <div class="adb-status-wrap">
+            <span id="adbStatusDot" class="adb-dot adb-dot-idle" aria-hidden="true"></span>
+            <div class="adb-status-text-wrap">
+              <strong id="adbStatusText" class="adb-status-text">Verificando puente ADB...</strong>
+              <span id="adbStatusDetail" class="adb-status-detail"></span>
+            </div>
+            <button type="button" id="btnAdbCheck" class="btn btn-secondary btn-sm" title="Volver a verificar conexión con el puente ADB y el celular">
+              Verificar
+            </button>
+          </div>
+
+          <div class="adb-config-wrap">
+            <label class="adb-field">
+              <span>Puente local:</span>
+              <input type="url" id="adbUrlInput" class="adb-input" value="http://127.0.0.1:8787" placeholder="http://127.0.0.1:8787" spellcheck="false">
+            </label>
+            <label class="adb-field">
+              <span>App Android:</span>
+              <select id="adbPackageSelect" class="mode-select">
+                <option value="com.whatsapp">WhatsApp (com.whatsapp)</option>
+                <option value="com.whatsapp.w4b">WhatsApp Business (com.whatsapp.w4b)</option>
+              </select>
+            </label>
           </div>
         </div>
 

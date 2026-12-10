@@ -73,7 +73,7 @@ const SECURITY_HEADERS = {
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Content-Security-Policy':
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-    "img-src 'self' data: blob:; font-src 'self'; connect-src 'self' blob:; " +
+    "img-src 'self' data: blob:; font-src 'self'; connect-src 'self' blob: http://127.0.0.1:* http://localhost:*; " +
     "object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
 };
 

@@ -494,6 +494,105 @@ body {
   border-color: var(--wa);
 }
 
+/* ADB USB bridge panel */
+.adb-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px 16px;
+  box-shadow: var(--shadow);
+  margin-bottom: 12px;
+}
+
+.adb-status-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.adb-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #94a3b8;
+}
+
+.adb-dot-ok {
+  background: var(--wa);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.2);
+}
+
+.adb-dot-warn {
+  background: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.2);
+}
+
+.adb-dot-error {
+  background: #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.2);
+}
+
+.adb-dot-idle {
+  background: #94a3b8;
+}
+
+.adb-status-text-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.adb-status-text {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.adb-status-detail {
+  font-size: 0.75rem;
+  color: var(--text-light);
+}
+
+.adb-config-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.adb-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.adb-input {
+  width: 205px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+}
+
+.adb-input:focus {
+  outline: 2px solid rgba(22, 163, 74, 0.25);
+  border-color: var(--wa);
+}
+
 /* Table */
 .table-card {
   background: var(--surface);
