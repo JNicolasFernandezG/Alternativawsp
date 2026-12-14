@@ -200,7 +200,7 @@ function createStore(dbPath) {
   }
 
   function getStoredVariants() {
-    const row = stmtGetMeta.get('variants_v2');
+    const row = stmtGetMeta.get('variants_v3');
     if (!row) return null;
     try {
       const parsed = JSON.parse(row.value);
@@ -471,7 +471,7 @@ function createStore(dbPath) {
         .map((v) => String(v || '').trim())
         .filter(Boolean);
 
-      stmtSetMeta.run('variants_v2', JSON.stringify(cleaned));
+      stmtSetMeta.run('variants_v3', JSON.stringify(cleaned));
 
       if (Array.isArray(pendingUpdates) && pendingUpdates.length > 0) {
         for (const u of pendingUpdates) {

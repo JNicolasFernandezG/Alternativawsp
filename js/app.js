@@ -2,7 +2,7 @@
   'use strict';
 
   var STORAGE_BATCH_KEY = 'asistodo_wame_batch_v1';
-  var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v2';
+  var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v3';
   var STORAGE_OPEN_MODE_KEY = 'asistodo_wame_open_mode_v1';
   var STORAGE_ADB_URL_KEY = 'asistodo_wame_adb_url_v1';
   var STORAGE_ADB_PACKAGE_KEY = 'asistodo_wame_adb_pkg_v1';
