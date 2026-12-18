@@ -6,6 +6,7 @@
   var STORAGE_OPEN_MODE_KEY = 'asistodo_wame_open_mode_v1';
   var STORAGE_ADB_URL_KEY = 'asistodo_wame_adb_url_v1';
   var STORAGE_ADB_PACKAGE_KEY = 'asistodo_wame_adb_pkg_v1';
+  var STORAGE_ADB_DEVICE_KEY = 'asistodo_wame_adb_device_v1';
 
   var DEFAULT_ADB_URL = 'http://127.0.0.1:8787';
   var DEFAULT_ADB_PACKAGE = 'com.whatsapp';
@@ -27,12 +28,17 @@
     openMode: loadStoredOpenMode(),
     adbUrl: loadStoredAdbUrl(),
     adbPackage: loadStoredAdbPackage(),
+    adbDevice: loadStoredAdbDevice(),
+    adbDevices: [],
+    adbNextLabel: '',
+    adbLastRound: [],
     adbStatus: {
       level: 'idle',
       text: 'Verificando puente ADB...',
       detail: ''
     },
     adbBusy: false,
+    adbRoundBusy: false,
     adbBusyItemId: null,
     filter: 'all',
     search: ''
@@ -69,9 +75,12 @@
     adbStatusText: document.getElementById('adbStatusText'),
     adbStatusDetail: document.getElementById('adbStatusDetail'),
     btnAdbCheck: document.getElementById('btnAdbCheck'),
+    adbDeviceSelect: document.getElementById('adbDeviceSelect'),
     adbUrlInput: document.getElementById('adbUrlInput'),
     adbPackageSelect: document.getElementById('adbPackageSelect'),
+    adbRoundSummary: document.getElementById('adbRoundSummary'),
     searchInput: document.getElementById('searchInput'),
+    btnOpenRound: document.getElementById('btnOpenRound'),
     btnOpenNext: document.getElementById('btnOpenNext'),
     contactsTbody: document.getElementById('contactsTbody'),
     emptyFilterState: document.getElementById('emptyFilterState'),
@@ -178,6 +187,26 @@
   function saveStoredAdbPackage() {
     try {
       localStorage.setItem(STORAGE_ADB_PACKAGE_KEY, state.adbPackage);
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function loadStoredAdbDevice() {
+    try {
+      var dev = localStorage.getItem(STORAGE_ADB_DEVICE_KEY);
+      if (dev && /^[A-Za-z0-9._:-]+$/.test(dev)) {
+        return dev;
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+    return 'auto';
+  }
+
+  function saveStoredAdbDevice() {
+    try {
+      localStorage.setItem(STORAGE_ADB_DEVICE_KEY, state.adbDevice || 'auto');
     } catch (_) {
       // Ignore storage errors
     }
@@ -499,6 +528,7 @@
 
         state.filter = 'all';
         state.search = '';
+        state.adbLastRound = [];
         el.searchInput.value = '';
 
         if (state.serverMode) {
@@ -719,6 +749,39 @@
     if (el.adbPackageSelect) {
       el.adbPackageSelect.value = state.adbPackage;
     }
+    if (el.adbDeviceSelect) {
+      var prevVal = state.adbDevice || 'auto';
+      el.adbDeviceSelect.innerHTML = '';
+
+      var autoOpt = document.createElement('option');
+      autoOpt.value = 'auto';
+      autoOpt.textContent = state.adbDevices.length > 1 && state.adbNextLabel
+        ? ('Rotar automáticamente (sig: ' + state.adbNextLabel + ')')
+        : 'Rotar automáticamente';
+      el.adbDeviceSelect.appendChild(autoOpt);
+
+      var foundSelected = prevVal === 'auto';
+      state.adbDevices.forEach(function (dev, idx) {
+        var opt = document.createElement('option');
+        opt.value = dev.serial;
+        var label = dev.label || ('CEL_' + String(idx + 1).padStart(2, '0'));
+        var desc = label + (dev.model ? (' · ' + dev.model) : '') + ' (' + dev.serial + ')';
+        opt.textContent = desc;
+        el.adbDeviceSelect.appendChild(opt);
+        if (dev.serial === prevVal) {
+          foundSelected = true;
+        }
+      });
+
+      if (!foundSelected && prevVal !== 'auto') {
+        var offlineOpt = document.createElement('option');
+        offlineOpt.value = prevVal;
+        offlineOpt.textContent = prevVal + ' (desconectado)';
+        el.adbDeviceSelect.appendChild(offlineOpt);
+      }
+
+      el.adbDeviceSelect.value = prevVal;
+    }
 
     if (el.adbStatusDot) {
       el.adbStatusDot.className = 'adb-dot adb-dot-' + state.adbStatus.level;
@@ -728,6 +791,35 @@
     }
     if (el.adbStatusDetail) {
       el.adbStatusDetail.textContent = state.adbStatus.detail;
+    }
+
+    if (el.adbRoundSummary) {
+      if (!state.adbLastRound || state.adbLastRound.length === 0) {
+        el.adbRoundSummary.classList.add('hidden');
+        el.adbRoundSummary.innerHTML = '';
+      } else {
+        el.adbRoundSummary.classList.remove('hidden');
+        el.adbRoundSummary.innerHTML = '';
+
+        var titleSpan = document.createElement('span');
+        titleSpan.className = 'adb-round-title';
+        titleSpan.textContent = 'Última ronda:';
+        el.adbRoundSummary.appendChild(titleSpan);
+
+        state.adbLastRound.forEach(function (entry) {
+          var chip = document.createElement('span');
+          chip.className = entry.ok ? 'adb-round-chip' : 'adb-round-chip adb-round-chip-err';
+          var who = entry.name || entry.phone || '';
+          var prefix = entry.label || entry.serial || 'Cel';
+          chip.textContent = entry.ok
+            ? (prefix + ' → ' + who)
+            : (prefix + ' ✗ ' + who);
+          if (entry.error) {
+            chip.title = entry.error;
+          }
+          el.adbRoundSummary.appendChild(chip);
+        });
+      }
     }
   }
 
@@ -744,6 +836,14 @@
     return fetch(url, merged).finally(function () {
       clearTimeout(timer);
     });
+  }
+
+  function formatAdbDevicesSummary(authorized) {
+    if (!authorized || authorized.length === 0) return '';
+    return authorized.map(function (d, idx) {
+      var lbl = d.label || ('CEL_' + String(idx + 1).padStart(2, '0'));
+      return d.model ? (lbl + ' (' + d.model + ')') : (lbl + ' (' + d.serial + ')');
+    }).join(' · ');
   }
 
   function checkAdbHealth(showFeedback) {
@@ -766,12 +866,18 @@
       .then(function (result) {
         var data = result.data;
         if (!result.ok || !data) {
+          state.adbDevices = [];
+          state.adbNextLabel = '';
           setAdbStatus('error', 'Puente ADB con error', 'Respuesta inválida desde ' + state.adbUrl);
+          renderStats();
           return null;
         }
 
         if (!data.adbFound) {
+          state.adbDevices = [];
+          state.adbNextLabel = '';
           setAdbStatus('error', 'Puente activo · ADB no encontrado', data.error || 'Verificá scrcpy / adb.exe en Windows');
+          renderStats();
           return data;
         }
 
@@ -783,13 +889,15 @@
           return d && d.state === 'unauthorized';
         });
 
+        state.adbDevices = authorized;
+        state.adbNextLabel = data.nextLabel || (authorized[0] && (authorized[0].label || 'CEL_01')) || '';
+
         if (authorized.length > 0) {
-          var serials = authorized.map(function (d) { return d.serial; }).join(', ');
-          setAdbStatus(
-            'ok',
-            'Puente activo · Celular USB conectado',
-            authorized.length === 1 ? ('Dispositivo: ' + serials) : (authorized.length + ' dispositivos: ' + serials)
-          );
+          var summary = formatAdbDevicesSummary(authorized);
+          var title = authorized.length === 1
+            ? 'Puente activo · 1 celular USB conectado'
+            : ('Puente activo · ' + authorized.length + ' celulares USB conectados');
+          setAdbStatus('ok', title, summary);
         } else if (unauthorized.length > 0) {
           setAdbStatus(
             'warn',
@@ -803,14 +911,18 @@
             'Conectá el celular por cable USB con Depuración USB activada.'
           );
         }
+        renderStats();
         return data;
       })
       .catch(function () {
+        state.adbDevices = [];
+        state.adbNextLabel = '';
         setAdbStatus(
           'error',
           'Puente ADB desconectado',
           'Iniciá puente-adb\\iniciar_puente_adb.bat en esta PC (' + state.adbUrl + ')'
         );
+        renderStats();
         return null;
       });
   }
@@ -823,16 +935,29 @@
     if (state.openMode === 'adb') {
       checkAdbHealth(true);
       adbPollTimer = setInterval(function () {
-        if (state.openMode === 'adb' && !document.hidden && !state.adbBusy) {
+        if (state.openMode === 'adb' && !document.hidden && !state.adbBusy && !state.adbRoundBusy) {
           checkAdbHealth(false);
         }
       }, ADB_HEALTH_POLL_MS);
     }
   }
 
-  function openWhatsAppViaAdb(item, shouldScroll) {
+  function revertClaimedItemsOnServer(itemIds) {
+    if (!state.serverMode || !Array.isArray(itemIds) || itemIds.length === 0) {
+      return Promise.resolve();
+    }
+    var chain = Promise.resolve();
+    itemIds.forEach(function (id) {
+      chain = chain.then(function () {
+        return updateItemStatusOnServer(id, 'pending', false);
+      });
+    });
+    return chain;
+  }
+
+  function openWhatsAppViaAdb(item, shouldScroll, preClaimed) {
     if (!item || !item.phoneValid || !item.phoneNormalized) return;
-    if (state.adbBusy) {
+    if (state.adbBusy || state.adbRoundBusy) {
       showToast('Esperá a que termine de abrirse el chat actual en el celular.');
       return;
     }
@@ -853,7 +978,8 @@
       body: JSON.stringify({
         phone: item.phoneNormalized,
         text: item.message,
-        package: state.adbPackage
+        package: state.adbPackage,
+        serial: state.adbDevice || 'auto'
       })
     }, ADB_REQUEST_TIMEOUT_MS)
       .then(function (res) {
@@ -866,17 +992,28 @@
         state.adbBusyItemId = null;
 
         if (result.ok && result.data && result.data.ok !== false) {
-          if (result.data.device) {
-            setAdbStatus('ok', 'Puente activo · Celular USB conectado', 'Dispositivo: ' + result.data.device);
+          if (result.data.nextLabel) {
+            state.adbNextLabel = result.data.nextLabel;
           }
-          markItemSent(item.id);
+          var usedLabel = result.data.label || result.data.device || 'celular';
+          if (state.adbDevices.length <= 1 && result.data.device) {
+            setAdbStatus('ok', 'Puente activo · 1 celular USB conectado', usedLabel + ' (' + result.data.device + ')');
+          } else {
+            renderAdbPanel();
+          }
+
+          if (!preClaimed) {
+            markItemSent(item.id);
+          } else {
+            renderAll();
+          }
 
           if (shouldScroll) {
             highlightRow(item.id);
           }
 
           var fullName = (item.nombre + ' ' + item.apellido).trim() || item.phoneNormalized;
-          showToast('Chat abierto en el celular para ' + fullName);
+          showToast('Chat abierto en ' + usedLabel + ' para ' + fullName);
           return;
         }
 
@@ -885,8 +1022,11 @@
           : ('El puente ADB respondió con error (HTTP ' + result.status + ').');
         showAlert('No se pudo abrir en el celular USB: ' + errMsg);
         showToast(errMsg);
-        renderAll();
-        checkAdbHealth(false);
+        var rollback = preClaimed ? revertClaimedItemsOnServer([item.id]) : Promise.resolve();
+        rollback.finally(function () {
+          renderAll();
+          checkAdbHealth(false);
+        });
       })
       .catch(function (err) {
         state.adbBusy = false;
@@ -897,14 +1037,260 @@
           : ('No se pudo conectar con el puente ADB en ' + state.adbUrl + '. Verificá que iniciar_puente_adb.bat esté abierto en tu PC.');
         showAlert(msg);
         showToast('Puente ADB sin respuesta.');
-        renderAll();
-        checkAdbHealth(false);
+        var rollback = preClaimed ? revertClaimedItemsOnServer([item.id]) : Promise.resolve();
+        rollback.finally(function () {
+          renderAll();
+          checkAdbHealth(false);
+        });
       });
+  }
+
+  function claimMultiplePendingOnServer(count) {
+    var claimed = [];
+    var chain = Promise.resolve();
+
+    function claimOne() {
+      return apiFetch('/api/items/claim-next', {
+        method: 'POST',
+        body: {}
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (!resp.item) return false;
+        var item = resp.item;
+        if (state.batch && Array.isArray(state.batch.items)) {
+          var pos = state.batch.items.findIndex(function (x) { return x.id === item.id; });
+          if (pos !== -1) state.batch.items[pos] = item;
+        }
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        claimed.push(item);
+        return true;
+      });
+    }
+
+    var exhausted = false;
+    for (var i = 0; i < count; i++) {
+      chain = chain.then(function () {
+        if (exhausted) return;
+        return claimOne().then(function (gotOne) {
+          if (!gotOne) exhausted = true;
+        });
+      });
+    }
+
+    return chain.then(function () {
+      return claimed;
+    });
+  }
+
+  function openRoundViaAdb() {
+    if (!state.batch || state.openMode !== 'adb' || state.adbBusy || state.adbRoundBusy || claimingNext) {
+      return;
+    }
+
+    var localPending = state.batch.items.filter(function (item) {
+      return item.status === 'pending' && item.phoneValid && item.phoneNormalized;
+    });
+    if (localPending.length === 0) {
+      showToast('No quedan contactos pendientes válidos.');
+      return;
+    }
+
+    state.adbRoundBusy = true;
+    state.adbBusy = true;
+    showAlert('');
+    renderStats();
+    renderTable();
+
+    function unlockRound() {
+      state.adbRoundBusy = false;
+      state.adbBusy = false;
+      renderAll();
+    }
+
+    checkAdbHealth(false).then(function (healthData) {
+      if (!healthData || !healthData.adbFound) {
+        showAlert('No se pudo iniciar la ronda: verificá que puente-adb\\iniciar_puente_adb.bat esté activo en esta PC.');
+        showToast('Puente ADB no disponible.');
+        unlockRound();
+        return;
+      }
+
+      var authorized = state.adbDevices || [];
+      if (authorized.length === 0) {
+        showAlert('No hay celulares Android autorizados conectados por USB para iniciar la ronda.');
+        showToast('Sin celulares USB conectados.');
+        unlockRound();
+        return;
+      }
+
+      var freshPending = state.batch.items.filter(function (item) {
+        return item.status === 'pending' && item.phoneValid && item.phoneNormalized;
+      });
+      if (freshPending.length === 0) {
+        showToast('No quedan contactos pendientes válidos.');
+        unlockRound();
+        return;
+      }
+
+      var targetCount = Math.min(authorized.length, freshPending.length);
+      var preparePromise = state.serverMode
+        ? claimMultiplePendingOnServer(targetCount)
+        : Promise.resolve(freshPending.slice(0, targetCount));
+
+      return preparePromise.then(function (roundItems) {
+        if (!roundItems || roundItems.length === 0) {
+          showToast('No quedan contactos pendientes válidos.');
+          unlockRound();
+          return;
+        }
+
+        var itemById = {};
+        roundItems.forEach(function (it) {
+          itemById[it.id] = it;
+        });
+
+        var payload = {
+          package: state.adbPackage,
+          items: roundItems.map(function (it) {
+            return {
+              id: it.id,
+              phone: it.phoneNormalized,
+              text: it.message
+            };
+          })
+        };
+
+        var roundTimeoutMs = Math.min(120000, Math.max(25000, roundItems.length * 10000));
+
+        return fetchWithTimeout(state.adbUrl + '/open-round', {
+          method: 'POST',
+          mode: 'cors',
+          credentials: 'omit',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(payload)
+        }, roundTimeoutMs)
+          .then(function (res) {
+            return res.json().catch(function () { return null; }).then(function (data) {
+              return { ok: res.ok, status: res.status, data: data };
+            });
+          })
+          .then(function (result) {
+            var data = result.data;
+            if (!data || !Array.isArray(data.results)) {
+              var errText = (data && data.error)
+                ? data.error
+                : ('El puente ADB no soporta /open-round o devolvió error (HTTP ' + result.status + '). Reiniciá iniciar_puente_adb.bat con la versión actualizada.');
+              showAlert('Error en la ronda ADB: ' + errText);
+              showToast('Error al abrir la ronda.');
+              return revertClaimedItemsOnServer(roundItems.map(function (x) { return x.id; })).finally(function () {
+                unlockRound();
+                checkAdbHealth(false);
+              });
+            }
+
+            var handledIds = {};
+            var failedIds = [];
+            var summaryEntries = [];
+            var okLabels = [];
+            var firstOpenedId = null;
+            var nowIso = new Date().toISOString();
+
+            data.results.forEach(function (r) {
+              var it = itemById[r.id];
+              var fullName = it ? ((it.nombre + ' ' + it.apellido).trim() || it.phoneNormalized) : (r.phone || '');
+              if (r.id) handledIds[r.id] = true;
+
+              if (r.ok) {
+                if (!firstOpenedId && r.id) firstOpenedId = r.id;
+                if (r.label) okLabels.push(r.label);
+                if (!state.serverMode && it) {
+                  it.status = 'sent';
+                  it.sentAt = nowIso;
+                }
+                summaryEntries.push({
+                  label: r.label || r.serial || 'CEL',
+                  serial: r.serial || '',
+                  name: fullName,
+                  phone: r.phone || '',
+                  ok: true,
+                  error: ''
+                });
+              } else {
+                if (r.id) failedIds.push(r.id);
+                summaryEntries.push({
+                  label: r.label || r.serial || 'CEL',
+                  serial: r.serial || '',
+                  name: fullName,
+                  phone: r.phone || '',
+                  ok: false,
+                  error: r.error || 'Error al abrir WhatsApp'
+                });
+              }
+            });
+
+            // Reversion defensiva si algun contacto reclamado no vino en results
+            roundItems.forEach(function (it) {
+              if (!handledIds[it.id]) {
+                failedIds.push(it.id);
+              }
+            });
+
+            if (!state.serverMode) {
+              saveStoredBatch();
+            }
+
+            state.adbLastRound = summaryEntries;
+            state.adbNextLabel = (state.adbDevices[0] && state.adbDevices[0].label) || 'CEL_01';
+
+            var openedCount = okLabels.length;
+            var failedCount = failedIds.length;
+
+            return revertClaimedItemsOnServer(failedIds).finally(function () {
+              unlockRound();
+              if (firstOpenedId) {
+                highlightRow(firstOpenedId);
+              }
+              if (openedCount > 0 && failedCount === 0) {
+                var rangeText = okLabels.length > 1
+                  ? (okLabels[0] + ' a ' + okLabels[okLabels.length - 1])
+                  : okLabels[0];
+                showToast('Ronda lista: ' + openedCount + '/' + roundItems.length + ' (' + rangeText + '). Presioná Enter en cada ventana.');
+              } else if (openedCount > 0) {
+                showAlert('Ronda parcial: se abrieron ' + openedCount + ' de ' + roundItems.length + ' celulares. Los ' + failedCount + ' con error volvieron a Pendiente.');
+                showToast('Ronda parcial: ' + openedCount + ' OK, ' + failedCount + ' con error.');
+              } else {
+                showAlert('No se pudo abrir ningún chat en la ronda. Verificá que los celulares estén desbloqueados con WhatsApp instalado.');
+                showToast('La ronda falló en todos los celulares.');
+              }
+            });
+          })
+          .catch(function (err) {
+            var isTimeout = err && err.name === 'AbortError';
+            var msg = isTimeout
+              ? ('La ronda en ' + state.adbUrl + ' tardó demasiado en responder.')
+              : ('No se pudo conectar con el puente ADB en ' + state.adbUrl + '.');
+            showAlert(msg);
+            showToast('Error de conexión con puente ADB.');
+            return revertClaimedItemsOnServer(roundItems.map(function (x) { return x.id; })).finally(function () {
+              unlockRound();
+              checkAdbHealth(false);
+            });
+          });
+      });
+    }).catch(function (err) {
+      if (err && err.message !== 'SESSION_EXPIRED') {
+        showAlert('Error al preparar la ronda: ' + err.message);
+        showToast('Error al preparar la ronda.');
+      }
+      unlockRound();
+    });
   }
 
   function openWhatsAppForItem(item) {
     if (state.openMode === 'adb') {
-      openWhatsAppViaAdb(item, false);
+      openWhatsAppViaAdb(item, false, false);
       return;
     }
 
@@ -941,7 +1327,7 @@
   }
 
   function openNextPending() {
-    if (!state.batch || claimingNext) return;
+    if (!state.batch || claimingNext || state.adbBusy || state.adbRoundBusy) return;
     var localNext = state.batch.items.find(function (item) {
       return item.status === 'pending' && item.phoneValid && item.phoneNormalized;
     });
@@ -951,14 +1337,15 @@
       return;
     }
 
-    if (state.openMode === 'adb') {
-      openWhatsAppViaAdb(localNext, true);
+    if (state.openMode === 'adb' && !state.serverMode) {
+      openWhatsAppViaAdb(localNext, true, false);
       return;
     }
 
     if (state.serverMode) {
       claimingNext = true;
       el.btnOpenNext.disabled = true;
+      if (el.btnOpenRound) el.btnOpenRound.disabled = true;
 
       apiFetch('/api/items/claim-next', {
         method: 'POST',
@@ -975,6 +1362,11 @@
         var pos = state.batch.items.findIndex(function (x) { return x.id === claimed.id; });
         if (pos !== -1) state.batch.items[pos] = claimed;
         if (resp.activityEntry) prependActivity(resp.activityEntry);
+
+        if (state.openMode === 'adb') {
+          openWhatsAppViaAdb(claimed, true, true);
+          return;
+        }
 
         openWhatsAppForItem(claimed);
         renderAll();
@@ -1079,13 +1471,36 @@
     el.progressBar.style.width = pct + '%';
     el.progressText.textContent = sent + ' de ' + validTotal + ' válidos enviados (' + pct + '%)';
 
-    el.btnOpenNext.disabled = pending === 0 || claimingNext || state.adbBusy;
-    if (state.adbBusy) {
+    el.btnOpenNext.disabled = pending === 0 || claimingNext || state.adbBusy || state.adbRoundBusy;
+    if (state.adbRoundBusy) {
+      el.btnOpenNext.textContent = 'Ronda en curso...';
+    } else if (state.adbBusy) {
       el.btnOpenNext.textContent = 'Abriendo en celular...';
     } else {
       el.btnOpenNext.textContent = pending > 0
         ? 'Abrir siguiente pendiente (' + pending + ')'
         : 'Todos los pendientes enviados';
+    }
+
+    if (el.btnOpenRound) {
+      var isAdb = state.openMode === 'adb';
+      el.btnOpenRound.classList.toggle('hidden', !isAdb);
+      if (isAdb) {
+        var devCount = state.adbDevices ? state.adbDevices.length : 0;
+        var roundCount = Math.min(devCount, pending);
+        el.btnOpenRound.disabled = roundCount === 0 || claimingNext || state.adbBusy || state.adbRoundBusy;
+        if (state.adbRoundBusy) {
+          el.btnOpenRound.textContent = 'Abriendo ronda...';
+        } else if (devCount === 0) {
+          el.btnOpenRound.textContent = 'Abrir ronda (sin celulares)';
+        } else if (pending === 0) {
+          el.btnOpenRound.textContent = 'Abrir ronda (0 pendientes)';
+        } else if (roundCount === 1) {
+          el.btnOpenRound.textContent = 'Abrir ronda (1 celular)';
+        } else {
+          el.btnOpenRound.textContent = 'Abrir ronda (' + roundCount + ' celulares)';
+        }
+      }
     }
   }
 
@@ -1505,6 +1920,7 @@
       apiFetch('/api/batch', { method: 'DELETE' }).then(function (resp) {
         if (typeof resp.revision === 'number') state.revision = resp.revision;
         state.batch = null;
+        state.adbLastRound = [];
         if (resp.activityEntry) prependActivity(resp.activityEntry);
         showAlert('');
         renderAll();
@@ -1518,6 +1934,7 @@
     }
 
     state.batch = null;
+    state.adbLastRound = [];
     saveStoredBatch();
     showAlert('');
     renderAll();
@@ -1530,10 +1947,15 @@
 
   el.btnOpenNext.addEventListener('click', openNextPending);
 
+  if (el.btnOpenRound) {
+    el.btnOpenRound.addEventListener('click', openRoundViaAdb);
+  }
+
   if (el.openModeSelect) {
     el.openModeSelect.addEventListener('change', function (e) {
       state.openMode = e.target.value || 'wame';
       saveStoredOpenMode();
+      renderStats();
       renderAdbPanel();
       renderTable();
       syncAdbPolling();
@@ -1543,6 +1965,17 @@
   if (el.btnAdbCheck) {
     el.btnAdbCheck.addEventListener('click', function () {
       checkAdbHealth(true);
+    });
+  }
+
+  if (el.adbDeviceSelect) {
+    el.adbDeviceSelect.addEventListener('change', function (e) {
+      var val = String(e.target.value || 'auto').trim();
+      if (val !== 'auto' && !/^[A-Za-z0-9._:-]+$/.test(val)) {
+        val = 'auto';
+      }
+      state.adbDevice = val;
+      saveStoredAdbDevice();
     });
   }
 

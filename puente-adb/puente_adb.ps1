@@ -10,9 +10,13 @@ if ($Port -lt 1024 -or $Port -gt 65535) {
 }
 
 $AllowedPackages = @('com.whatsapp', 'com.whatsapp.w4b')
-$MaxBodyBytes = 65536
+$MaxBodyBytes = 524288
 $MaxTextLength = 4096
+$MaxRoundItems = 30
 $AdbTimeoutMs = 15000
+$RoundInterDeviceDelayMs = 150
+$script:RoundRobinCursor = 0
+$script:ConfigFilePath = if ($PSScriptRoot) { Join-Path $PSScriptRoot 'celulares.txt' } else { 'celulares.txt' }
 
 function Resolve-AdbPath {
   # 1. Buscar adb en el PATH actual
@@ -95,11 +99,59 @@ function Invoke-Adb {
   }
 }
 
+function Get-ConfiguredDeviceOrder {
+  $entries = New-Object System.Collections.ArrayList
+  if (-not (Test-Path -LiteralPath $script:ConfigFilePath -PathType Leaf)) {
+    return @()
+  }
+
+  try {
+    $lines = Get-Content -LiteralPath $script:ConfigFilePath -Encoding UTF8 -ErrorAction SilentlyContinue
+    foreach ($rawLine in $lines) {
+      if ($null -eq $rawLine) { continue }
+      $line = $rawLine.Trim()
+      if (-not $line -or $line.StartsWith('#')) { continue }
+
+      $serial = $line
+      $customLabel = ''
+      if ($line.Contains('=')) {
+        $parts = $line.Split('=', 2)
+        $serial = $parts[0].Trim()
+        $customLabel = $parts[1].Trim()
+      }
+
+      if ($serial -notmatch '^[A-Za-z0-9._:-]+$') { continue }
+      if ($customLabel -and $customLabel -notmatch '^[A-Za-z0-9._-]{1,32}$') {
+        $customLabel = ''
+      }
+
+      $alreadyAdded = $false
+      foreach ($existing in $entries) {
+        if ($existing.serial -eq $serial) {
+          $alreadyAdded = $true
+          break
+        }
+      }
+      if (-not $alreadyAdded) {
+        [void]$entries.Add([PSCustomObject]@{
+          serial = $serial
+          label  = $customLabel
+        })
+      }
+    }
+  } catch {
+    # Ignorar errores de lectura de archivo opcional
+  }
+
+  return @($entries.ToArray())
+}
+
 function Get-AdbDevices {
   param([Parameter(Mandatory = $true)][string]$AdbPath)
 
-  $res = Invoke-Adb -AdbPath $AdbPath -Arguments 'devices' -TimeoutMs $AdbTimeoutMs
-  $devices = New-Object System.Collections.ArrayList
+  $res = Invoke-Adb -AdbPath $AdbPath -Arguments 'devices -l' -TimeoutMs $AdbTimeoutMs
+  $rawAuthorized = New-Object System.Collections.ArrayList
+  $rawOther = New-Object System.Collections.ArrayList
 
   if ($res.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($res.StdOut)) {
     $lines = $res.StdOut -split "`r?`n"
@@ -109,22 +161,84 @@ function Get-AdbDevices {
       if ($line.StartsWith('List of devices')) { continue }
       if ($line.StartsWith('*')) { continue }
 
-      if ($line -match '^([A-Za-z0-9._:-]+)\s+(\S+)') {
+      if ($line -match '^([A-Za-z0-9._:-]+)\s+(\S+)(.*)$') {
         $serial = $Matches[1]
         $devState = $Matches[2]
-        [void]$devices.Add([PSCustomObject]@{
+        $rest = $Matches[3]
+        $model = ''
+        if ($rest -match '\bmodel:([^\s]+)') {
+          $model = $Matches[1].Replace('_', ' ')
+        }
+
+        $item = [PSCustomObject]@{
           serial     = $serial
           state      = $devState
           authorized = ($devState -eq 'device')
-        })
+          model      = $model
+          label      = ''
+        }
+
+        if ($item.authorized) {
+          [void]$rawAuthorized.Add($item)
+        } else {
+          [void]$rawOther.Add($item)
+        }
       }
     }
   }
 
-  return [PSCustomObject]@{
-    Result  = $res
-    Devices = @($devices.ToArray())
+  # Orden deterministico para autorizados:
+  # 1) Los configurados en celulares.txt (en ese orden exacto)
+  # 2) El resto ordenados alfabeticamente por serial
+  $configOrder = Get-ConfiguredDeviceOrder
+  $orderedAuthorized = New-Object System.Collections.ArrayList
+  $usedSerials = @{}
+
+  foreach ($cfg in $configOrder) {
+    foreach ($dev in $rawAuthorized) {
+      if ($dev.serial -eq $cfg.serial -and -not $usedSerials.ContainsKey($dev.serial)) {
+        if ($cfg.label) {
+          $dev.label = $cfg.label
+        }
+        [void]$orderedAuthorized.Add($dev)
+        $usedSerials[$dev.serial] = $true
+        break
+      }
+    }
   }
+
+  $remainingAuth = @($rawAuthorized | Where-Object { -not $usedSerials.ContainsKey($_.serial) } | Sort-Object -Property serial)
+  foreach ($dev in $remainingAuth) {
+    [void]$orderedAuthorized.Add($dev)
+  }
+
+  # Asignar etiquetas CEL_01..CEL_NN a los autorizados sin etiqueta fija
+  for ($i = 0; $i -lt $orderedAuthorized.Count; $i++) {
+    if ([string]::IsNullOrWhiteSpace($orderedAuthorized[$i].label)) {
+      $orderedAuthorized[$i].label = ('CEL_{0:D2}' -f ($i + 1))
+    }
+  }
+
+  $allDevices = New-Object System.Collections.ArrayList
+  foreach ($d in $orderedAuthorized) { [void]$allDevices.Add($d) }
+  foreach ($d in ($rawOther | Sort-Object -Property serial)) { [void]$allDevices.Add($d) }
+
+  return [PSCustomObject]@{
+    Result            = $res
+    Devices           = @($allDevices.ToArray())
+    AuthorizedDevices = @($orderedAuthorized.ToArray())
+  }
+}
+
+function Get-NextRoundRobinDevice {
+  param([array]$AuthorizedDevices)
+
+  if (-not $AuthorizedDevices -or $AuthorizedDevices.Count -eq 0) {
+    return $null
+  }
+  $idx = $script:RoundRobinCursor % $AuthorizedDevices.Count
+  if ($idx -lt 0) { $idx = 0 }
+  return $AuthorizedDevices[$idx]
 }
 
 function ConvertTo-StrictUrlEncoded {
@@ -196,6 +310,18 @@ function ConvertTo-JsonString {
   return ($Object | ConvertTo-Json -Depth 5 -Compress)
 }
 
+function ConvertTo-JsonArrayString {
+  param([array]$Items)
+  if (-not $Items -or $Items.Count -eq 0) {
+    return '[]'
+  }
+  $parts = @()
+  foreach ($item in $Items) {
+    $parts += (ConvertTo-JsonString $item)
+  }
+  return ('[' + ($parts -join ',') + ']')
+}
+
 function Read-Utf8RequestBody {
   param(
     [Parameter(Mandatory = $true)]$Request,
@@ -225,6 +351,97 @@ function Read-Utf8RequestBody {
   }
 }
 
+function Open-WaChatOnDevice {
+  param(
+    [Parameter(Mandatory = $true)][string]$AdbPath,
+    [Parameter(Mandatory = $true)][string]$TargetSerial,
+    [Parameter(Mandatory = $true)][string]$TargetLabel,
+    [Parameter(Mandatory = $true)][string]$Phone,
+    [Parameter(Mandatory = $true)][string]$Package,
+    [AllowEmptyString()][string]$Text
+  )
+
+  if ($Phone -notmatch '^\d{8,16}$') {
+    return [PSCustomObject]@{
+      ok         = $false
+      statusCode = 400
+      error      = 'El campo phone debe contener solo d' + [char]0x00ED + 'gitos (entre 8 y 16 caracteres).'
+      detail     = ''
+    }
+  }
+
+  if ($Text.Length -gt $MaxTextLength) {
+    return [PSCustomObject]@{
+      ok         = $false
+      statusCode = 400
+      error      = "El mensaje supera el l$([char]0x00ED)mite de $MaxTextLength caracteres."
+      detail     = ''
+    }
+  }
+
+  if ($TargetSerial -notmatch '^[A-Za-z0-9._:-]+$') {
+    return [PSCustomObject]@{
+      ok         = $false
+      statusCode = 503
+      error      = 'Identificador de dispositivo ADB inv' + [char]0x00E1 + 'lido.'
+      detail     = ''
+    }
+  }
+
+  $encodedText = ConvertTo-StrictUrlEncoded -Text $Text
+  $waUrl = 'https://wa.me/' + $Phone + '?text=' + $encodedText
+
+  # Validacion defensiva final: la URL solo contiene ASCII seguro (sin comillas ni metacaracteres)
+  if ($waUrl -notmatch '^https://wa\.me/\d{8,16}\?text=[A-Za-z0-9%._~-]*$') {
+    return [PSCustomObject]@{
+      ok         = $false
+      statusCode = 400
+      error      = 'No se pudo construir una URL segura para ADB.'
+      detail     = ''
+    }
+  }
+
+  # Comillas simples dentro de adb shell protegen '?' contra globbing en /system/bin/sh del Android.
+  # Ningun valor puede contener comillas ni espacios porque phone, package, serial y waUrl estan estrictamente validados.
+  $adbArgs = "-s $TargetSerial shell am start -a android.intent.action.VIEW -p $Package -d `"'$waUrl'`""
+  $run = Invoke-Adb -AdbPath $AdbPath -Arguments $adbArgs -TimeoutMs $AdbTimeoutMs
+  $combinedOut = (($run.StdOut + "`n" + $run.StdErr).Trim())
+
+  if ($run.ExitCode -ne 0 -or $combinedOut -match '(?mi)^Error\b|unable to resolve Intent|Activity not started') {
+    $detail = if ($combinedOut) { $combinedOut } else { "adb salio con codigo $($run.ExitCode)" }
+    Write-Host "[ERROR] ($TargetLabel / $TargetSerial -> $Phone) $detail" -ForegroundColor Red
+    return [PSCustomObject]@{
+      ok         = $false
+      statusCode = 503
+      error      = "No se pudo abrir WhatsApp ($Package) en $TargetLabel. Verific$([char]0x00E1) que la app est$([char]0x00E9) instalada y la pantalla desbloqueada."
+      detail     = $detail
+    }
+  }
+
+  $ts = (Get-Date).ToString('HH:mm:ss')
+  Write-Host "[$ts] OK -> $TargetLabel ($TargetSerial) :: $Phone ($Package)" -ForegroundColor Green
+
+  return [PSCustomObject]@{
+    ok         = $true
+    statusCode = 200
+    error      = ''
+    detail     = ''
+  }
+}
+
+function Get-NoDeviceErrorMessage {
+  param([array]$AllDevices)
+
+  if (-not $AllDevices -or $AllDevices.Count -eq 0) {
+    return "No se detect$([char]0x00F3) ning$([char]0x00FA)n celular Android conectado por USB."
+  }
+  if (@($AllDevices | Where-Object { $_.state -eq 'unauthorized' }).Count -gt 0) {
+    return "Hay celular(es) conectados pero sin autorizar (unauthorized). Acept$([char]0x00E1) el aviso de Depuraci$([char]0x00F3)n por USB en la pantalla del tel$([char]0x00E9)fono."
+  }
+  $states = ($AllDevices | ForEach-Object { $_.state }) -join ', '
+  return "Los celulares conectados no est$([char]0x00E1)n disponibles (estado: $states). Reconect$([char]0x00E1) el cable USB."
+}
+
 function Handle-Health {
   param($Request, $Response)
 
@@ -235,6 +452,8 @@ function Handle-Health {
       adbFound        = $false
       devices         = @()
       authorizedCount = 0
+      nextSerial      = ''
+      nextLabel       = ''
       error           = "No se encontr$([char]0x00F3) adb.exe en el PATH ni en los paquetes de WinGet (scrcpy)."
     }
     Send-JsonResponse -Request $Request -Response $Response -StatusCode 200 -JsonText (ConvertTo-JsonString $payload)
@@ -250,26 +469,53 @@ function Handle-Health {
       adbPath         = $adbPath
       devices         = @()
       authorizedCount = 0
+      nextSerial      = ''
+      nextLabel       = ''
       error           = $errMsg
     }
     Send-JsonResponse -Request $Request -Response $Response -StatusCode 200 -JsonText (ConvertTo-JsonString $payload)
     return
   }
 
-  $authorizedCount = @($scan.Devices | Where-Object { $_.authorized }).Count
-  # Construccion manual del array devices si hace falta asegurar siempre JSON array [] en PS 5.1
-  $devicesJson = '[]'
-  if ($scan.Devices.Count -gt 0) {
-    $itemsJson = @()
-    foreach ($d in $scan.Devices) {
-      $itemsJson += (ConvertTo-JsonString $d)
+  $authorizedDevices = $scan.AuthorizedDevices
+  $authorizedCount = $authorizedDevices.Count
+  $nextDev = Get-NextRoundRobinDevice -AuthorizedDevices $authorizedDevices
+  $nextSerial = if ($nextDev) { $nextDev.serial } else { '' }
+  $nextLabel = if ($nextDev) { $nextDev.label } else { '' }
+
+  $devicesJson = ConvertTo-JsonArrayString -Items $scan.Devices
+  $adbPathJson = ($adbPath | ConvertTo-Json -Compress)
+  $nextSerialJson = ($nextSerial | ConvertTo-Json -Compress)
+  $nextLabelJson = ($nextLabel | ConvertTo-Json -Compress)
+
+  $json = '{"ok":true,"adbFound":true,"adbPath":' + $adbPathJson +
+    ',"devices":' + $devicesJson +
+    ',"authorizedCount":' + $authorizedCount +
+    ',"nextSerial":' + $nextSerialJson +
+    ',"nextLabel":' + $nextLabelJson + '}'
+  Send-JsonResponse -Request $Request -Response $Response -StatusCode 200 -JsonText $json
+}
+
+function Handle-ResetTurn {
+  param($Request, $Response)
+
+  $script:RoundRobinCursor = 0
+  $nextSerial = ''
+  $nextLabel = ''
+  $adbPath = Resolve-AdbPath
+  if ($adbPath) {
+    $scan = Get-AdbDevices -AdbPath $adbPath
+    if ($scan.Result.ExitCode -eq 0 -and $scan.AuthorizedDevices.Count -gt 0) {
+      $nextSerial = $scan.AuthorizedDevices[0].serial
+      $nextLabel = $scan.AuthorizedDevices[0].label
     }
-    $devicesJson = '[' + ($itemsJson -join ',') + ']'
   }
 
-  $adbPathJson = ($adbPath | ConvertTo-Json -Compress)
-  $json = '{"ok":true,"adbFound":true,"adbPath":' + $adbPathJson + ',"devices":' + $devicesJson + ',"authorizedCount":' + $authorizedCount + '}'
-  Send-JsonResponse -Request $Request -Response $Response -StatusCode 200 -JsonText $json
+  Send-JsonResponse -Request $Request -Response $Response -StatusCode 200 -JsonText (ConvertTo-JsonString ([ordered]@{
+    ok         = $true
+    nextSerial = $nextSerial
+    nextLabel  = $nextLabel
+  }))
 }
 
 function Handle-Open {
@@ -304,12 +550,139 @@ function Handle-Open {
     return
   }
 
-  $phone = if ($null -ne $data.phone) { [string]$data.phone } else { '' }
-  $phone = $phone.Trim()
-  if ($phone -notmatch '^\d{8,16}$') {
+  $phone = if ($null -ne $data.phone) { ([string]$data.phone).Trim() } else { '' }
+  $package = if ($null -ne $data.package -and -not [string]::IsNullOrWhiteSpace([string]$data.package)) {
+    ([string]$data.package).Trim()
+  } else {
+    'com.whatsapp'
+  }
+  if ($AllowedPackages -notcontains $package) {
     Send-JsonResponse -Request $Request -Response $Response -StatusCode 400 -JsonText (ConvertTo-JsonString ([ordered]@{
       ok    = $false
-      error = 'El campo phone debe contener solo d' + [char]0x00ED + 'gitos (entre 8 y 16 caracteres).'
+      error = 'Paquete no permitido. Solo se aceptan com.whatsapp o com.whatsapp.w4b.'
+    }))
+    return
+  }
+
+  $text = if ($null -ne $data.text) { [string]$data.text } else { '' }
+  $requestedSerial = if ($null -ne $data.serial) { ([string]$data.serial).Trim() } else { '' }
+
+  $adbPath = Resolve-AdbPath
+  if (-not $adbPath) {
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok    = $false
+      error = "No se encontr$([char]0x00F3) adb.exe en el PATH ni en los paquetes de WinGet (scrcpy)."
+    }))
+    return
+  }
+
+  $scan = Get-AdbDevices -AdbPath $adbPath
+  if ($scan.Result.ExitCode -ne 0) {
+    $errDetail = if ($scan.Result.StdErr) { $scan.Result.StdErr.Trim() } else { 'Error al consultar adb devices.' }
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok    = $false
+      error = "No se pudo consultar ADB: $errDetail"
+    }))
+    return
+  }
+
+  $authorizedDevices = $scan.AuthorizedDevices
+  if ($authorizedDevices.Count -eq 0) {
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok    = $false
+      error = (Get-NoDeviceErrorMessage -AllDevices $scan.Devices)
+    }))
+    return
+  }
+
+  $targetDevice = $null
+  $usedRoundRobin = $false
+
+  if ($requestedSerial -and $requestedSerial -ne 'auto' -and $requestedSerial -ne 'round-robin') {
+    if ($requestedSerial -notmatch '^[A-Za-z0-9._:-]+$') {
+      Send-JsonResponse -Request $Request -Response $Response -StatusCode 400 -JsonText (ConvertTo-JsonString ([ordered]@{
+        ok    = $false
+        error = 'El serial de dispositivo indicado es inv' + [char]0x00E1 + 'lido.'
+      }))
+      return
+    }
+    foreach ($d in $authorizedDevices) {
+      if ($d.serial -eq $requestedSerial) {
+        $targetDevice = $d
+        break
+      }
+    }
+    if (-not $targetDevice) {
+      Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
+        ok    = $false
+        error = "El celular seleccionado ($requestedSerial) no est$([char]0x00E1) conectado o autorizado."
+      }))
+      return
+    }
+  } else {
+    $usedRoundRobin = $true
+    $rrIndex = $script:RoundRobinCursor % $authorizedDevices.Count
+    if ($rrIndex -lt 0) { $rrIndex = 0 }
+    $targetDevice = $authorizedDevices[$rrIndex]
+  }
+
+  $openRes = Open-WaChatOnDevice -AdbPath $adbPath -TargetSerial $targetDevice.serial -TargetLabel $targetDevice.label -Phone $phone -Package $package -Text $text
+  if (-not $openRes.ok) {
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode $openRes.statusCode -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok     = $false
+      error  = $openRes.error
+      detail = $openRes.detail
+      device = $targetDevice.serial
+      label  = $targetDevice.label
+    }))
+    return
+  }
+
+  if ($usedRoundRobin) {
+    $script:RoundRobinCursor = ($script:RoundRobinCursor + 1) % $authorizedDevices.Count
+  }
+  $nextDev = Get-NextRoundRobinDevice -AuthorizedDevices $authorizedDevices
+
+  Send-JsonResponse -Request $Request -Response $Response -StatusCode 200 -JsonText (ConvertTo-JsonString ([ordered]@{
+    ok         = $true
+    phone      = $phone
+    package    = $package
+    device     = $targetDevice.serial
+    label      = $targetDevice.label
+    model      = $targetDevice.model
+    nextSerial = if ($nextDev) { $nextDev.serial } else { '' }
+    nextLabel  = if ($nextDev) { $nextDev.label } else { '' }
+  }))
+}
+
+function Handle-OpenRound {
+  param($Request, $Response)
+
+  $rawBody = ''
+  try {
+    $rawBody = Read-Utf8RequestBody -Request $Request -MaxBytes $MaxBodyBytes
+  } catch {
+    if ($_.Exception.Message -eq 'PAYLOAD_TOO_LARGE') {
+      Send-JsonResponse -Request $Request -Response $Response -StatusCode 413 -JsonText (ConvertTo-JsonString ([ordered]@{
+        ok    = $false
+        error = 'El cuerpo de la solicitud supera el tama' + [char]0x00F1 + 'o permitido.'
+      }))
+      return
+    }
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode 400 -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok    = $false
+      error = 'No se pudo leer el cuerpo de la solicitud.'
+    }))
+    return
+  }
+
+  $data = $null
+  try {
+    $data = $rawBody | ConvertFrom-Json
+  } catch {
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode 400 -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok    = $false
+      error = 'JSON inv' + [char]0x00E1 + 'lido.'
     }))
     return
   }
@@ -327,11 +700,21 @@ function Handle-Open {
     return
   }
 
-  $text = if ($null -ne $data.text) { [string]$data.text } else { '' }
-  if ($text.Length -gt $MaxTextLength) {
+  $items = @()
+  if ($null -ne $data.items) {
+    $items = @($data.items)
+  }
+  if ($items.Count -eq 0) {
     Send-JsonResponse -Request $Request -Response $Response -StatusCode 400 -JsonText (ConvertTo-JsonString ([ordered]@{
       ok    = $false
-      error = "El mensaje supera el l$([char]0x00ED)mite de $MaxTextLength caracteres."
+      error = 'La ronda no contiene contactos para abrir.'
+    }))
+    return
+  }
+  if ($items.Count -gt $MaxRoundItems) {
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode 400 -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok    = $false
+      error = "La ronda supera el m$([char]0x00E1)ximo permitido de $MaxRoundItems contactos."
     }))
     return
   }
@@ -355,70 +738,118 @@ function Handle-Open {
     return
   }
 
-  $authorizedDevices = @($scan.Devices | Where-Object { $_.authorized })
+  $authorizedDevices = $scan.AuthorizedDevices
   if ($authorizedDevices.Count -eq 0) {
-    if ($scan.Devices.Count -eq 0) {
-      $msg = "No se detect$([char]0x00F3) ning$([char]0x00FA)n celular Android conectado por USB."
-    } elseif (@($scan.Devices | Where-Object { $_.state -eq 'unauthorized' }).Count -gt 0) {
-      $msg = "El celular est$([char]0x00E1) conectado pero no autorizado (unauthorized). Acept$([char]0x00E1) el aviso de Depuraci$([char]0x00F3)n por USB en la pantalla del tel$([char]0x00E9)fono."
+    Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
+      ok    = $false
+      error = (Get-NoDeviceErrorMessage -AllDevices $scan.Devices)
+    }))
+    return
+  }
+
+  $tsStart = (Get-Date).ToString('HH:mm:ss')
+  Write-Host "[$tsStart] --- Iniciando ronda: $($items.Count) contacto(s) en $($authorizedDevices.Count) celular(es) ---" -ForegroundColor Cyan
+
+  $results = New-Object System.Collections.ArrayList
+  $openedCount = 0
+  $failedCount = 0
+  $usedSerialsInRound = @{}
+
+  for ($i = 0; $i -lt $items.Count; $i++) {
+    $entry = $items[$i]
+    $itemId = if ($null -ne $entry.id) { [string]$entry.id } else { '' }
+    $phone = if ($null -ne $entry.phone) { ([string]$entry.phone).Trim() } else { '' }
+    $text = if ($null -ne $entry.text) { [string]$entry.text } else { '' }
+    $explicitSerial = if ($null -ne $entry.serial) { ([string]$entry.serial).Trim() } else { '' }
+
+    $targetDevice = $null
+    if ($explicitSerial) {
+      foreach ($d in $authorizedDevices) {
+        if ($d.serial -eq $explicitSerial -and -not $usedSerialsInRound.ContainsKey($d.serial)) {
+          $targetDevice = $d
+          break
+        }
+      }
+      if (-not $targetDevice) {
+        $failedCount += 1
+        [void]$results.Add([ordered]@{
+          id     = $itemId
+          phone  = $phone
+          serial = $explicitSerial
+          label  = ''
+          ok     = $false
+          error  = "El celular $explicitSerial no est$([char]0x00E1) disponible para esta ronda."
+        })
+        continue
+      }
     } else {
-      $states = ($scan.Devices | ForEach-Object { $_.state }) -join ', '
-      $msg = "El celular conectado no est$([char]0x00E1) disponible (estado: $states). Reconect$([char]0x00E1) el cable USB."
+      foreach ($d in $authorizedDevices) {
+        if (-not $usedSerialsInRound.ContainsKey($d.serial)) {
+          $targetDevice = $d
+          break
+        }
+      }
+      if (-not $targetDevice) {
+        $failedCount += 1
+        [void]$results.Add([ordered]@{
+          id     = $itemId
+          phone  = $phone
+          serial = ''
+          label  = ''
+          ok     = $false
+          error  = 'No hay celulares libres adicionales para este contacto.'
+        })
+        continue
+      }
     }
-    Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
-      ok    = $false
-      error = $msg
-    }))
-    return
+
+    $usedSerialsInRound[$targetDevice.serial] = $true
+
+    $openRes = Open-WaChatOnDevice -AdbPath $adbPath -TargetSerial $targetDevice.serial -TargetLabel $targetDevice.label -Phone $phone -Package $package -Text $text
+    if ($openRes.ok) {
+      $openedCount += 1
+      [void]$results.Add([ordered]@{
+        id     = $itemId
+        phone  = $phone
+        serial = $targetDevice.serial
+        label  = $targetDevice.label
+        model  = $targetDevice.model
+        ok     = $true
+      })
+    } else {
+      $failedCount += 1
+      [void]$results.Add([ordered]@{
+        id     = $itemId
+        phone  = $phone
+        serial = $targetDevice.serial
+        label  = $targetDevice.label
+        model  = $targetDevice.model
+        ok     = $false
+        error  = $openRes.error
+      })
+    }
+
+    if ($i -lt ($items.Count - 1) -and $RoundInterDeviceDelayMs -gt 0) {
+      Start-Sleep -Milliseconds $RoundInterDeviceDelayMs
+    }
   }
 
-  $targetSerial = $authorizedDevices[0].serial
-  if ($targetSerial -notmatch '^[A-Za-z0-9._:-]+$') {
-    Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
-      ok    = $false
-      error = 'Identificador de dispositivo ADB inv' + [char]0x00E1 + 'lido.'
-    }))
-    return
-  }
+  # Reiniciar turno 1-a-1 al inicio tras una ronda completa
+  $script:RoundRobinCursor = 0
 
-  $encodedText = ConvertTo-StrictUrlEncoded -Text $text
-  $waUrl = 'https://wa.me/' + $phone + '?text=' + $encodedText
+  $tsEnd = (Get-Date).ToString('HH:mm:ss')
+  Write-Host "[$tsEnd] --- Ronda finalizada: $openedCount OK, $failedCount error(es) ---" -ForegroundColor Cyan
 
-  # Validacion defensiva final: la URL solo contiene ASCII seguro (sin comillas ni metacaracteres)
-  if ($waUrl -notmatch '^https://wa\.me/\d{8,16}\?text=[A-Za-z0-9%._~-]*$') {
-    Send-JsonResponse -Request $Request -Response $Response -StatusCode 400 -JsonText (ConvertTo-JsonString ([ordered]@{
-      ok    = $false
-      error = 'No se pudo construir una URL segura para ADB.'
-    }))
-    return
-  }
+  $resultsJson = ConvertTo-JsonArrayString -Items @($results.ToArray())
+  $okFlag = if ($openedCount -gt 0) { 'true' } else { 'false' }
+  $statusCode = if ($openedCount -gt 0) { 200 } else { 503 }
 
-  # Comillas simples dentro de adb shell protegen '?' contra globbing en /system/bin/sh del Android.
-  # Ningun valor puede contener comillas ni espacios porque phone, package, serial y waUrl estan estrictamente validados.
-  $adbArgs = "-s $targetSerial shell am start -a android.intent.action.VIEW -p $package -d `"'$waUrl'`""
-  $run = Invoke-Adb -AdbPath $adbPath -Arguments $adbArgs -TimeoutMs $AdbTimeoutMs
-  $combinedOut = (($run.StdOut + "`n" + $run.StdErr).Trim())
-
-  if ($run.ExitCode -ne 0 -or $combinedOut -match '(?mi)^Error\b|unable to resolve Intent|Activity not started') {
-    $detail = if ($combinedOut) { $combinedOut } else { "adb salio con codigo $($run.ExitCode)" }
-    Write-Host "[ERROR] ($phone) $detail" -ForegroundColor Red
-    Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
-      ok     = $false
-      error  = "No se pudo abrir WhatsApp ($package) en el celular. Verific$([char]0x00E1) que la app est$([char]0x00E9) instalada y la pantalla desbloqueada."
-      detail = $detail
-    }))
-    return
-  }
-
-  $ts = (Get-Date).ToString('HH:mm:ss')
-  Write-Host "[$ts] OK -> $phone ($package) en $targetSerial" -ForegroundColor Green
-
-  Send-JsonResponse -Request $Request -Response $Response -StatusCode 200 -JsonText (ConvertTo-JsonString ([ordered]@{
-    ok      = $true
-    phone   = $phone
-    package = $package
-    device  = $targetSerial
-  }))
+  $json = '{"ok":' + $okFlag +
+    ',"openedCount":' + $openedCount +
+    ',"failedCount":' + $failedCount +
+    ',"deviceCount":' + $authorizedDevices.Count +
+    ',"results":' + $resultsJson + '}'
+  Send-JsonResponse -Request $Request -Response $Response -StatusCode $statusCode -JsonText $json
 }
 
 # Verificar si ya hay otra instancia escuchando en 127.0.0.1:$Port
@@ -442,24 +873,27 @@ $listener.Start()
 
 $initialAdb = Resolve-AdbPath
 Write-Host ""
-Write-Host "=====================================================" -ForegroundColor Green
-Write-Host "  Asistodo - Puente ADB local para Celular USB" -ForegroundColor Green
-Write-Host "=====================================================" -ForegroundColor Green
+Write-Host "==========================================================" -ForegroundColor Green
+Write-Host "  Asistodo - Puente ADB local Multi-Celular (USB)" -ForegroundColor Green
+Write-Host "==========================================================" -ForegroundColor Green
 Write-Host "  Escuchando en : $Prefix (solo local 127.0.0.1)"
 if ($initialAdb) {
   Write-Host "  ADB detectado : $initialAdb" -ForegroundColor Cyan
   $initialScan = Get-AdbDevices -AdbPath $initialAdb
-  $authCount = @($initialScan.Devices | Where-Object { $_.authorized }).Count
-  if ($authCount -gt 0) {
-    $serialList = (($initialScan.Devices | Where-Object { $_.authorized }) | ForEach-Object { $_.serial }) -join ', '
-    Write-Host "  Celular USB   : Conectado ($serialList)" -ForegroundColor Green
+  $authList = $initialScan.AuthorizedDevices
+  if ($authList.Count -gt 0) {
+    Write-Host "  Celulares USB : $($authList.Count) conectado(s) en orden fijo:" -ForegroundColor Green
+    foreach ($d in $authList) {
+      $modelText = if ($d.model) { " [$($d.model)]" } else { '' }
+      Write-Host "    - $($d.label) -> $($d.serial)$modelText" -ForegroundColor Green
+    }
   } else {
-    Write-Host "  Celular USB   : Ninguno autorizado todavia (enchufalo y acepta Depuracion USB)" -ForegroundColor Yellow
+    Write-Host "  Celulares USB : Ninguno autorizado todavia (enchufalos y acepta Depuracion USB)" -ForegroundColor Yellow
   }
 } else {
   Write-Host "  ADB detectado : NO ENCONTRADO (instala scrcpy o agrega adb.exe al PATH)" -ForegroundColor Red
 }
-Write-Host "  Deja esta ventana abierta mientras uses Alternativawsp."
+Write-Host "  Tip           : Usa abrir_celulares_scrcpy.bat para abrir las ventanas CEL_01..CEL_NN"
 Write-Host "  Para cerrar, cerra esta ventana o presiona Ctrl+C."
 Write-Host ""
 
@@ -480,6 +914,10 @@ try {
         Handle-Health -Request $request -Response $response
       } elseif ($method -eq 'POST' -and $path -eq '/open') {
         Handle-Open -Request $request -Response $response
+      } elseif ($method -eq 'POST' -and $path -eq '/open-round') {
+        Handle-OpenRound -Request $request -Response $response
+      } elseif ($method -eq 'POST' -and $path -eq '/reset-turn') {
+        Handle-ResetTurn -Request $request -Response $response
       } else {
         Send-JsonResponse -Request $request -Response $response -StatusCode 404 -JsonText '{"ok":false,"error":"Ruta no encontrada."}'
       }

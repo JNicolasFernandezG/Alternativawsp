@@ -1,0 +1,12 @@
+# Archivo OPCIONAL para fijar el orden exacto de tus celulares USB.
+# Si queres usar orden fijo, renombra o copia este archivo como: celulares.txt
+#
+# Formato: un serial de "adb devices" por linea.
+# Tambien podes poner un nombre personalizado con "=" (ej: R58N12345=CEL_01).
+# Si no creas celulares.txt, se ordenan automaticamente alfabeticamente por serial
+# como CEL_01, CEL_02, ..., CEL_10 (igual en el puente ADB y en abrir_celulares_scrcpy.bat).
+#
+# Ejemplo:
+# R58N123456A=CEL_01
+# R58N123456B=CEL_02
+# ZY22B987654=CEL_03
