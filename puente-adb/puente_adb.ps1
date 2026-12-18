@@ -143,7 +143,7 @@ function Get-ConfiguredDeviceOrder {
     # Ignorar errores de lectura de archivo opcional
   }
 
-  return @($entries.ToArray())
+  return ,@($entries.ToArray())
 }
 
 function Get-AdbDevices {
@@ -190,7 +190,7 @@ function Get-AdbDevices {
   # Orden deterministico para autorizados:
   # 1) Los configurados en celulares.txt (en ese orden exacto)
   # 2) El resto ordenados alfabeticamente por serial
-  $configOrder = Get-ConfiguredDeviceOrder
+  $configOrder = @(Get-ConfiguredDeviceOrder)
   $orderedAuthorized = New-Object System.Collections.ArrayList
   $usedSerials = @{}
 

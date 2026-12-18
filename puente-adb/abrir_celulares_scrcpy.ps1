@@ -90,7 +90,7 @@ function Get-ConfiguredDeviceOrder {
     # Ignorar errores de archivo opcional
   }
 
-  return @($entries.ToArray())
+  return ,@($entries.ToArray())
 }
 
 function Get-OrderedAuthorizedDevices {
@@ -123,7 +123,7 @@ function Get-OrderedAuthorizedDevices {
     }
   }
 
-  $configOrder = Get-ConfiguredDeviceOrder
+  $configOrder = @(Get-ConfiguredDeviceOrder)
   $ordered = New-Object System.Collections.ArrayList
   $used = @{}
 
@@ -149,7 +149,7 @@ function Get-OrderedAuthorizedDevices {
     }
   }
 
-  return @($ordered.ToArray())
+  return ,@($ordered.ToArray())
 }
 
 $adbPath = Resolve-ToolPath -ExeName 'adb.exe'
@@ -165,7 +165,7 @@ if (-not $scrcpyPath) {
   exit 1
 }
 
-$devices = Get-OrderedAuthorizedDevices -AdbPath $adbPath
+$devices = @(Get-OrderedAuthorizedDevices -AdbPath $adbPath)
 if ($devices.Count -eq 0) {
   Write-Host '[AVISO] No hay celulares Android autorizados conectados por USB.' -ForegroundColor Yellow
   Write-Host 'Conecta los celulares y acepta Depuracion por USB en cada pantalla.'
@@ -212,6 +212,7 @@ for ($i = 0; $i -lt $devices.Count; $i++) {
     '-s', $dev.serial,
     '--window-title', $title,
     '--stay-awake',
+    '--no-audio',
     '--max-size', "$MaxSize",
     '--max-fps', "$MaxFps",
     '--video-bit-rate', $BitRate,
