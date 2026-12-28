@@ -62,7 +62,7 @@ function Get-ConfiguredDeviceOrder {
       $serial = $line
       $customLabel = ''
       if ($line.Contains('=')) {
-        $parts = $line.Split('=', 2)
+        $parts = $line.Split([char[]]@('='), 2)
         $serial = $parts[0].Trim()
         $customLabel = $parts[1].Trim()
       }
@@ -90,7 +90,7 @@ function Get-ConfiguredDeviceOrder {
     # Ignorar errores de archivo opcional
   }
 
-  return ,@($entries.ToArray())
+  return $entries.ToArray()
 }
 
 function Get-OrderedAuthorizedDevices {
@@ -149,7 +149,7 @@ function Get-OrderedAuthorizedDevices {
     }
   }
 
-  return ,@($ordered.ToArray())
+  return $ordered.ToArray()
 }
 
 $adbPath = Resolve-ToolPath -ExeName 'adb.exe'
@@ -208,14 +208,14 @@ for ($i = 0; $i -lt $devices.Count; $i++) {
   $posX = $StartX + ($col * ($WindowWidth + $GapX))
   $posY = $StartY + ($row * ($WindowHeight + $GapY))
 
-  $argsList = @(
-    '-s', $dev.serial,
-    '--window-title', $title,
+  [string[]]$argsList = @(
+    '-s', "$($dev.serial)",
+    '--window-title', "$title",
     '--stay-awake',
     '--no-audio',
     '--max-size', "$MaxSize",
     '--max-fps', "$MaxFps",
-    '--video-bit-rate', $BitRate,
+    '--video-bit-rate', "$BitRate",
     '--window-x', "$posX",
     '--window-y', "$posY",
     '--window-width', "$WindowWidth",

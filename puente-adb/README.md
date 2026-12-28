@@ -26,6 +26,7 @@ Puente HTTP liviano en **PowerShell nativo de Windows** (sin instalar Node.js ni
    - Hacé **1 clic en `Abrir ronda (N celulares)`**: toma `N` contactos pendientes distintos y abre el #1 en `CEL_01`, el #2 en `CEL_02`, ..., el #N en `CEL_NN` (nunca abre el mismo contacto en dos celulares; si un celular falla, solo ese contacto vuelve a `Pendiente`).
    - Recorré las ventanas `CEL_01` → `Enter` → pausa 3s → `CEL_02` → `Enter` → pausa 3s ... → `CEL_NN` → `Enter`.
    - Esperá ~1 hora (idealmente con variación aleatoria, ej. 55–70 min) y repetí.
+   - *(Si cada celular tiene 2 chips con **WhatsApp Normal + WhatsApp Business**, elegí en **App Android: `Alternar Normal ↔ Business (auto)`** para que el 1.º clic en `Abrir ronda` abra `Normal` en todos los celulares y el 2.º clic cambie solo a `Business`; tu RPA solo repite la misma secuencia dos veces por hora sin tocar el desplegable).*
 
 *(También sigue disponible el botón **Abrir siguiente pendiente** 1 a 1 con rotación automática o seleccionando un celular específico en **Celular (1 a 1)**.)*
 

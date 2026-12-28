@@ -6,11 +6,12 @@
   var STORAGE_OPEN_MODE_KEY = 'asistodo_wame_open_mode_v1';
   var STORAGE_ADB_URL_KEY = 'asistodo_wame_adb_url_v1';
   var STORAGE_ADB_PACKAGE_KEY = 'asistodo_wame_adb_pkg_v1';
+  var STORAGE_ADB_ALT_NEXT_KEY = 'asistodo_wame_adb_alt_next_v1';
   var STORAGE_ADB_DEVICE_KEY = 'asistodo_wame_adb_device_v1';
 
   var DEFAULT_ADB_URL = 'http://127.0.0.1:8787';
   var DEFAULT_ADB_PACKAGE = 'com.whatsapp';
-  var ALLOWED_ADB_PACKAGES = ['com.whatsapp', 'com.whatsapp.w4b'];
+  var ALLOWED_ADB_PACKAGES = ['com.whatsapp', 'com.whatsapp.w4b', 'alternate'];
   var ADB_HEALTH_POLL_MS = 10000;
   var ADB_REQUEST_TIMEOUT_MS = 15000;
 
@@ -28,10 +29,12 @@
     openMode: loadStoredOpenMode(),
     adbUrl: loadStoredAdbUrl(),
     adbPackage: loadStoredAdbPackage(),
+    adbAlternateNext: loadStoredAdbAltNext(),
     adbDevice: loadStoredAdbDevice(),
     adbDevices: [],
     adbNextLabel: '',
     adbLastRound: [],
+    adbLastRoundPkg: '',
     adbStatus: {
       level: 'idle',
       text: 'Verificando puente ADB...',
@@ -190,6 +193,43 @@
     } catch (_) {
       // Ignore storage errors
     }
+  }
+
+  function loadStoredAdbAltNext() {
+    try {
+      var pkg = localStorage.getItem(STORAGE_ADB_ALT_NEXT_KEY);
+      if (pkg === 'com.whatsapp' || pkg === 'com.whatsapp.w4b') {
+        return pkg;
+      }
+    } catch (_) {
+      // Ignore storage errors
+    }
+    return 'com.whatsapp';
+  }
+
+  function saveStoredAdbAltNext() {
+    try {
+      localStorage.setItem(STORAGE_ADB_ALT_NEXT_KEY, state.adbAlternateNext);
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function resolveTargetAdbPackage() {
+    if (state.adbPackage === 'alternate') {
+      return state.adbAlternateNext === 'com.whatsapp.w4b' ? 'com.whatsapp.w4b' : 'com.whatsapp';
+    }
+    return state.adbPackage === 'com.whatsapp.w4b' ? 'com.whatsapp.w4b' : 'com.whatsapp';
+  }
+
+  function formatAdbPackageShort(pkg) {
+    return pkg === 'com.whatsapp.w4b' ? 'Business' : 'Normal';
+  }
+
+  function advanceAdbAlternatePackage(usedPkg) {
+    if (state.adbPackage !== 'alternate') return;
+    state.adbAlternateNext = usedPkg === 'com.whatsapp' ? 'com.whatsapp.w4b' : 'com.whatsapp';
+    saveStoredAdbAltNext();
   }
 
   function loadStoredAdbDevice() {
@@ -803,7 +843,9 @@
 
         var titleSpan = document.createElement('span');
         titleSpan.className = 'adb-round-title';
-        titleSpan.textContent = 'Última ronda:';
+        titleSpan.textContent = state.adbLastRoundPkg
+          ? ('Última ronda (' + formatAdbPackageShort(state.adbLastRoundPkg) + '):')
+          : 'Última ronda:';
         el.adbRoundSummary.appendChild(titleSpan);
 
         state.adbLastRound.forEach(function (entry) {
@@ -968,6 +1010,8 @@
     renderStats();
     renderTable();
 
+    var targetPkg = resolveTargetAdbPackage();
+
     fetchWithTimeout(state.adbUrl + '/open', {
       method: 'POST',
       mode: 'cors',
@@ -978,7 +1022,7 @@
       body: JSON.stringify({
         phone: item.phoneNormalized,
         text: item.message,
-        package: state.adbPackage,
+        package: targetPkg,
         serial: state.adbDevice || 'auto'
       })
     }, ADB_REQUEST_TIMEOUT_MS)
@@ -994,6 +1038,16 @@
         if (result.ok && result.data && result.data.ok !== false) {
           if (result.data.nextLabel) {
             state.adbNextLabel = result.data.nextLabel;
+          }
+          if (state.adbPackage === 'alternate') {
+            var firstSerial = state.adbDevices && state.adbDevices[0] ? state.adbDevices[0].serial : '';
+            var wrappedCycle = !firstSerial ||
+              state.adbDevices.length <= 1 ||
+              (state.adbDevice && state.adbDevice !== 'auto') ||
+              (result.data.nextSerial && result.data.nextSerial === firstSerial);
+            if (wrappedCycle) {
+              advanceAdbAlternatePackage(targetPkg);
+            }
           }
           var usedLabel = result.data.label || result.data.device || 'celular';
           if (state.adbDevices.length <= 1 && result.data.device) {
@@ -1013,7 +1067,8 @@
           }
 
           var fullName = (item.nombre + ' ' + item.apellido).trim() || item.phoneNormalized;
-          showToast('Chat abierto en ' + usedLabel + ' para ' + fullName);
+          var pkgLabel = state.adbPackage === 'alternate' ? (' [' + formatAdbPackageShort(targetPkg) + ']') : '';
+          showToast('Chat abierto en ' + usedLabel + pkgLabel + ' para ' + fullName);
           return;
         }
 
@@ -1149,8 +1204,9 @@
           itemById[it.id] = it;
         });
 
+        var targetPkg = resolveTargetAdbPackage();
         var payload = {
-          package: state.adbPackage,
+          package: targetPkg,
           items: roundItems.map(function (it) {
             return {
               id: it.id,
@@ -1242,26 +1298,31 @@
             }
 
             state.adbLastRound = summaryEntries;
+            state.adbLastRoundPkg = targetPkg;
             state.adbNextLabel = (state.adbDevices[0] && state.adbDevices[0].label) || 'CEL_01';
 
             var openedCount = okLabels.length;
             var failedCount = failedIds.length;
+            if (openedCount > 0) {
+              advanceAdbAlternatePackage(targetPkg);
+            }
 
             return revertClaimedItemsOnServer(failedIds).finally(function () {
               unlockRound();
               if (firstOpenedId) {
                 highlightRow(firstOpenedId);
               }
+              var pkgTag = formatAdbPackageShort(targetPkg);
               if (openedCount > 0 && failedCount === 0) {
                 var rangeText = okLabels.length > 1
                   ? (okLabels[0] + ' a ' + okLabels[okLabels.length - 1])
                   : okLabels[0];
-                showToast('Ronda lista: ' + openedCount + '/' + roundItems.length + ' (' + rangeText + '). Presioná Enter en cada ventana.');
+                showToast('Ronda ' + pkgTag + ' lista: ' + openedCount + '/' + roundItems.length + ' (' + rangeText + '). Presioná Enter en cada ventana.');
               } else if (openedCount > 0) {
-                showAlert('Ronda parcial: se abrieron ' + openedCount + ' de ' + roundItems.length + ' celulares. Los ' + failedCount + ' con error volvieron a Pendiente.');
+                showAlert('Ronda ' + pkgTag + ' parcial: se abrieron ' + openedCount + ' de ' + roundItems.length + ' celulares. Los ' + failedCount + ' con error volvieron a Pendiente.');
                 showToast('Ronda parcial: ' + openedCount + ' OK, ' + failedCount + ' con error.');
               } else {
-                showAlert('No se pudo abrir ningún chat en la ronda. Verificá que los celulares estén desbloqueados con WhatsApp instalado.');
+                showAlert('No se pudo abrir ningún chat en la ronda (' + pkgTag + '). Verificá que los celulares estén desbloqueados con WhatsApp instalado.');
                 showToast('La ronda falló en todos los celulares.');
               }
             });
@@ -1488,6 +1549,9 @@
       if (isAdb) {
         var devCount = state.adbDevices ? state.adbDevices.length : 0;
         var roundCount = Math.min(devCount, pending);
+        var altPrefix = state.adbPackage === 'alternate'
+          ? (' · ' + formatAdbPackageShort(resolveTargetAdbPackage()))
+          : '';
         el.btnOpenRound.disabled = roundCount === 0 || claimingNext || state.adbBusy || state.adbRoundBusy;
         if (state.adbRoundBusy) {
           el.btnOpenRound.textContent = 'Abriendo ronda...';
@@ -1496,9 +1560,9 @@
         } else if (pending === 0) {
           el.btnOpenRound.textContent = 'Abrir ronda (0 pendientes)';
         } else if (roundCount === 1) {
-          el.btnOpenRound.textContent = 'Abrir ronda (1 celular)';
+          el.btnOpenRound.textContent = 'Abrir ronda' + altPrefix + ' (1 celular)';
         } else {
-          el.btnOpenRound.textContent = 'Abrir ronda (' + roundCount + ' celulares)';
+          el.btnOpenRound.textContent = 'Abrir ronda' + altPrefix + ' (' + roundCount + ' celulares)';
         }
       }
     }
@@ -2000,6 +2064,8 @@
       if (ALLOWED_ADB_PACKAGES.indexOf(pkg) !== -1) {
         state.adbPackage = pkg;
         saveStoredAdbPackage();
+        renderStats();
+        renderAdbPanel();
       }
     });
   }

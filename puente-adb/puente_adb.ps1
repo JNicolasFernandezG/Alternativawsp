@@ -115,7 +115,7 @@ function Get-ConfiguredDeviceOrder {
       $serial = $line
       $customLabel = ''
       if ($line.Contains('=')) {
-        $parts = $line.Split('=', 2)
+        $parts = $line.Split([char[]]@('='), 2)
         $serial = $parts[0].Trim()
         $customLabel = $parts[1].Trim()
       }
@@ -143,7 +143,7 @@ function Get-ConfiguredDeviceOrder {
     # Ignorar errores de lectura de archivo opcional
   }
 
-  return ,@($entries.ToArray())
+  return $entries.ToArray()
 }
 
 function Get-AdbDevices {
@@ -477,7 +477,7 @@ function Handle-Health {
     return
   }
 
-  $authorizedDevices = $scan.AuthorizedDevices
+  $authorizedDevices = @($scan.AuthorizedDevices)
   $authorizedCount = $authorizedDevices.Count
   $nextDev = Get-NextRoundRobinDevice -AuthorizedDevices $authorizedDevices
   $nextSerial = if ($nextDev) { $nextDev.serial } else { '' }
@@ -586,7 +586,7 @@ function Handle-Open {
     return
   }
 
-  $authorizedDevices = $scan.AuthorizedDevices
+  $authorizedDevices = @($scan.AuthorizedDevices)
   if ($authorizedDevices.Count -eq 0) {
     Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
       ok    = $false
@@ -738,7 +738,7 @@ function Handle-OpenRound {
     return
   }
 
-  $authorizedDevices = $scan.AuthorizedDevices
+  $authorizedDevices = @($scan.AuthorizedDevices)
   if ($authorizedDevices.Count -eq 0) {
     Send-JsonResponse -Request $Request -Response $Response -StatusCode 503 -JsonText (ConvertTo-JsonString ([ordered]@{
       ok    = $false
@@ -880,7 +880,7 @@ Write-Host "  Escuchando en : $Prefix (solo local 127.0.0.1)"
 if ($initialAdb) {
   Write-Host "  ADB detectado : $initialAdb" -ForegroundColor Cyan
   $initialScan = Get-AdbDevices -AdbPath $initialAdb
-  $authList = $initialScan.AuthorizedDevices
+  $authList = @($initialScan.AuthorizedDevices)
   if ($authList.Count -gt 0) {
     Write-Host "  Celulares USB : $($authList.Count) conectado(s) en orden fijo:" -ForegroundColor Green
     foreach ($d in $authList) {
