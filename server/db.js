@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
+require(path.join(__dirname, '..', 'js', 'templates.js'));
+const Templates = globalThis.AsistodoTemplates;
+
 const MAX_ACTIVITY_ENTRIES = 100;
 const RETURNED_ACTIVITY_LIMIT = 30;
 
@@ -207,6 +210,16 @@ function createStore(dbPath) {
   const stmtUpdateContactVariant = db.prepare(
     'UPDATE contacts SET variant_index = ?, message = ?, wa_url = ? WHERE id = ?'
   );
+  const stmtGetOpenPendingContacts = db.prepare(`
+    SELECT c.id, c.nombre, c.apellido, c.phone_valid, c.phone_normalized, c.variant_index
+    FROM contacts c
+    INNER JOIN batches b ON b.id = c.batch_id
+    WHERE c.status = 'pending' AND b.status IN ('active', 'queued')
+    ORDER BY c.batch_id ASC, c.position ASC
+  `);
+  const stmtUpdateContactMessage = db.prepare(
+    'UPDATE contacts SET message = ?, wa_url = ? WHERE id = ?'
+  );
   const stmtFindNextPending = db.prepare(`
     SELECT id
     FROM contacts
@@ -355,6 +368,46 @@ function createStore(dbPath) {
     return null;
   }
 
+  function getEffectiveVariants() {
+    return getStoredVariants() || Templates.DEFAULT_VARIANTS;
+  }
+
+  function getNameOrder() {
+    const row = stmtGetMeta.get('name_order');
+    return Templates.normalizeNameOrder(row ? row.value : 'nombre_apellido');
+  }
+
+  function rerenderOpenPendingForNameOrder(order, variantsOverride) {
+    const variants = Array.isArray(variantsOverride) && variantsOverride.length > 0
+      ? variantsOverride
+      : getEffectiveVariants();
+    const pendingRows = stmtGetOpenPendingContacts.all();
+    let updatedCount = 0;
+
+    for (const row of pendingRows) {
+      const idx = Number.isFinite(Number(row.variant_index)) && variants[Number(row.variant_index)]
+        ? Number(row.variant_index)
+        : 0;
+      const template = variants[idx] || variants[0] || '';
+      const nextMessage = Templates.renderMessage(
+        template,
+        { nombre: row.nombre, apellido: row.apellido },
+        order
+      );
+      const nextWaUrl = row.phone_valid && row.phone_normalized
+        ? Templates.buildWaMeUrl(row.phone_normalized, nextMessage)
+        : '';
+      stmtUpdateContactMessage.run(
+        nextMessage.slice(0, 4000),
+        nextWaUrl.slice(0, 8000),
+        row.id
+      );
+      updatedCount += 1;
+    }
+
+    return updatedCount;
+  }
+
   function buildBatchObject(batchRow) {
     if (!batchRow) return null;
     const contacts = stmtGetContacts.all(batchRow.id).map(mapContactRow);
@@ -433,6 +486,7 @@ function createStore(dbPath) {
     return {
       revision: getRevision(),
       variants: getStoredVariants(),
+      nameOrder: getNameOrder(),
       batch: getActiveBatch(),
       queue: getQueueSummary(),
       activity: getRecentActivity()
@@ -523,6 +577,13 @@ function createStore(dbPath) {
       );
       const batchId = Number(inserted.lastInsertRowid);
 
+      const currentNameOrder = getNameOrder();
+      const incomingNameOrder = batchInput.nameOrder
+        ? Templates.normalizeNameOrder(batchInput.nameOrder)
+        : null;
+      const needsOrderRerender = incomingNameOrder !== currentNameOrder;
+      const effectiveVariants = needsOrderRerender ? getEffectiveVariants() : null;
+
       for (let i = 0; i < items.length; i++) {
         const raw = items[i] || {};
         const phoneValid = Boolean(raw.phoneValid);
@@ -532,22 +593,36 @@ function createStore(dbPath) {
         const sentAt = status === 'sent' ? (raw.sentAt || loadedAt) : null;
         // ID único por lote y fila para evitar colisiones entre múltiples Excel
         const id = `c_${batchId}_${i}`;
+        const nombre = String(raw.nombre || '').slice(0, 200);
+        const apellido = String(raw.apellido || '').slice(0, 200);
+        const phoneNormalized = String(raw.phoneNormalized || '').slice(0, 32);
+        const variantIdx = Number.isFinite(Number(raw.variantIndex)) ? Number(raw.variantIndex) : 0;
+
+        let messageText = String(raw.message || '');
+        let waUrlText = String(raw.waUrl || '');
+        if (needsOrderRerender && status !== 'sent' && effectiveVariants && effectiveVariants.length > 0) {
+          const tpl = effectiveVariants[variantIdx] || effectiveVariants[0] || '';
+          messageText = Templates.renderMessage(tpl, { nombre, apellido }, currentNameOrder);
+          waUrlText = phoneValid && phoneNormalized
+            ? Templates.buildWaMeUrl(phoneNormalized, messageText)
+            : '';
+        }
 
         stmtInsertContact.run(
           id,
           batchId,
           i,
           Number.isFinite(Number(raw.excelRow)) ? Number(raw.excelRow) : i + 2,
-          String(raw.nombre || '').slice(0, 200),
-          String(raw.apellido || '').slice(0, 200),
+          nombre,
+          apellido,
           String(raw.telefonoRaw || '').slice(0, 120),
           phoneValid ? 1 : 0,
-          String(raw.phoneNormalized || '').slice(0, 32),
+          phoneNormalized,
           String(raw.phoneNote || '').slice(0, 200),
           String(raw.phoneReason || '').slice(0, 200),
-          Number.isFinite(Number(raw.variantIndex)) ? Number(raw.variantIndex) : 0,
-          String(raw.message || '').slice(0, 4000),
-          String(raw.waUrl || '').slice(0, 8000),
+          variantIdx,
+          messageText.slice(0, 4000),
+          waUrlText.slice(0, 8000),
           status,
           sentAt
         );
@@ -1015,13 +1090,57 @@ function createStore(dbPath) {
     });
   }
 
-  function saveVariants(variantsList, pendingUpdates) {
+  function setNameOrder(nextOrder) {
+    return runTransaction(() => {
+      const normalized = Templates.normalizeNameOrder(nextOrder);
+      const current = getNameOrder();
+      if (normalized === current) {
+        return {
+          unchanged: true,
+          revision: getRevision(),
+          nameOrder: current,
+          updatedCount: 0,
+          batch: getActiveBatch(),
+          queue: getQueueSummary(),
+          activityEntry: null
+        };
+      }
+
+      stmtSetMeta.run('name_order', normalized);
+      const updatedCount = rerenderOpenPendingForNameOrder(normalized);
+      const label = normalized === 'apellido_nombre' ? 'Apellido Nombre' : 'Nombre Apellido';
+      const suffix = updatedCount > 0 ? ` (${updatedCount} pendientes actualizados)` : '';
+      const activityEntry = recordActivity(
+        'settings_updated',
+        `Orden en mensaje cambiado a "${label}"${suffix}`
+      );
+      const revision = bumpRevision();
+
+      return {
+        unchanged: false,
+        revision,
+        nameOrder: normalized,
+        updatedCount,
+        batch: getActiveBatch(),
+        queue: getQueueSummary(),
+        activityEntry
+      };
+    });
+  }
+
+  function saveVariants(variantsList, pendingUpdates, nextNameOrder) {
     return runTransaction(() => {
       const cleaned = variantsList
         .map((v) => String(v || '').trim())
         .filter(Boolean);
 
       stmtSetMeta.run('variants_v3', JSON.stringify(cleaned));
+
+      let effectiveOrder = getNameOrder();
+      if (nextNameOrder === 'nombre_apellido' || nextNameOrder === 'apellido_nombre') {
+        effectiveOrder = nextNameOrder;
+        stmtSetMeta.run('name_order', effectiveOrder);
+      }
 
       if (Array.isArray(pendingUpdates) && pendingUpdates.length > 0) {
         for (const u of pendingUpdates) {
@@ -1037,14 +1156,19 @@ function createStore(dbPath) {
         }
       }
 
+      // Asegurar que los lotes en cola también reflejen las variantes y el orden vigente
+      rerenderOpenPendingForNameOrder(effectiveOrder, cleaned);
+
+      const orderLabel = effectiveOrder === 'apellido_nombre' ? 'Apellido Nombre' : 'Nombre Apellido';
       const activityEntry = recordActivity(
         'variants_updated',
-        `Se guardaron ${cleaned.length} variantes compartidas`
+        `Se guardaron ${cleaned.length} variantes compartidas (orden: ${orderLabel})`
       );
       const revision = bumpRevision();
       return {
         revision,
         variants: cleaned,
+        nameOrder: effectiveOrder,
         batch: getActiveBatch(),
         queue: getQueueSummary(),
         activityEntry
@@ -1075,6 +1199,7 @@ function createStore(dbPath) {
     updateItem,
     claimNextPending,
     bulkUpdateItemVariants,
+    setNameOrder,
     saveVariants,
     close
   };

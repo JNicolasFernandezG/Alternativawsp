@@ -4,6 +4,7 @@
   var STORAGE_BATCH_KEY = 'asistodo_wame_batch_v1';
   var STORAGE_QUEUE_KEY = 'asistodo_wame_queue_v2';
   var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v3';
+  var STORAGE_NAME_ORDER_KEY = 'asistodo_wame_name_order_v1';
   var STORAGE_OPEN_MODE_KEY = 'asistodo_wame_open_mode_v1';
   var STORAGE_ADB_URL_KEY = 'asistodo_wame_adb_url_v1';
   var STORAGE_ADB_PACKAGE_KEY = 'asistodo_wame_adb_pkg_v1';
@@ -25,6 +26,7 @@
     revision: 0,
     connectedClients: 1,
     variants: loadStoredVariants(),
+    nameOrder: loadStoredNameOrder(),
     localBatches: loadStoredLocalBatches(),
     batch: null,
     queue: [],
@@ -92,6 +94,7 @@
     progressBar: document.getElementById('progressBar'),
     progressText: document.getElementById('progressText'),
 
+    nameOrderSelect: document.getElementById('nameOrderSelect'),
     openModeSelect: document.getElementById('openModeSelect'),
     adbPanel: document.getElementById('adbPanel'),
     adbStatusDot: document.getElementById('adbStatusDot'),
@@ -113,7 +116,6 @@
     activityLatestText: document.getElementById('activityLatestText'),
     activityList: document.getElementById('activityList'),
 
-    btnSampleExcel: document.getElementById('btnSampleExcel'),
     btnOpenTemplates: document.getElementById('btnOpenTemplates'),
     btnLogout: document.getElementById('btnLogout'),
     variantCountBadge: document.getElementById('variantCountBadge'),
@@ -124,6 +126,7 @@
     templatesModal: document.getElementById('templatesModal'),
     templatesTextarea: document.getElementById('templatesTextarea'),
     modalVariantCount: document.getElementById('modalVariantCount'),
+    modalNameOrderSelect: document.getElementById('modalNameOrderSelect'),
     btnCloseModal: document.getElementById('btnCloseModal'),
     btnCancelModal: document.getElementById('btnCancelModal'),
     btnSaveTemplates: document.getElementById('btnSaveTemplates'),
@@ -294,6 +297,89 @@
     } catch (_) {
       // Ignore storage errors
     }
+  }
+
+  function loadStoredNameOrder() {
+    try {
+      return Templates.normalizeNameOrder(localStorage.getItem(STORAGE_NAME_ORDER_KEY));
+    } catch (_) {
+      // Ignore storage errors
+    }
+    return 'nombre_apellido';
+  }
+
+  function saveStoredNameOrder() {
+    if (state.serverMode) return;
+    try {
+      localStorage.setItem(STORAGE_NAME_ORDER_KEY, state.nameOrder);
+    } catch (_) {
+      // Ignore storage errors
+    }
+  }
+
+  function setNameOrder(nextOrder) {
+    var normalized = Templates.normalizeNameOrder(nextOrder);
+    if (normalized === state.nameOrder) {
+      if (el.nameOrderSelect) el.nameOrderSelect.value = state.nameOrder;
+      return;
+    }
+
+    var label = normalized === 'apellido_nombre' ? 'Apellido Nombre' : 'Nombre Apellido';
+
+    if (state.serverMode) {
+      if (el.nameOrderSelect) el.nameOrderSelect.disabled = true;
+      apiFetch('/api/settings/name-order', {
+        method: 'PUT',
+        body: { nameOrder: normalized }
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        state.nameOrder = Templates.normalizeNameOrder(resp.nameOrder || normalized);
+        if (resp.batch !== undefined) state.batch = resp.batch;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        syncViewedBatchAfterQueueUpdate();
+        renderAll();
+        var updatedCount = Number(resp.updatedCount || 0);
+        showToast(updatedCount > 0
+          ? ('Orden cambiado a "' + label + '" (' + updatedCount + ' pendientes actualizados).')
+          : ('Orden cambiado a "' + label + '".'));
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al cambiar el orden del mensaje: ' + err.message);
+          if (el.nameOrderSelect) el.nameOrderSelect.value = state.nameOrder;
+        }
+      }).finally(function () {
+        if (el.nameOrderSelect) el.nameOrderSelect.disabled = false;
+      });
+      return;
+    }
+
+    state.nameOrder = normalized;
+    saveStoredNameOrder();
+
+    var localUpdated = 0;
+    state.localBatches.forEach(function (batchObj) {
+      if (batchObj.status !== 'active' && batchObj.status !== 'queued') return;
+      batchObj.items.forEach(function (item) {
+        if (item.status === 'pending') {
+          var idx = Number.isFinite(Number(item.variantIndex)) && state.variants[Number(item.variantIndex)]
+            ? Number(item.variantIndex)
+            : 0;
+          var tpl = state.variants[idx] || state.variants[0] || '';
+          var nextMsg = Templates.renderMessage(tpl, item, state.nameOrder);
+          item.message = nextMsg;
+          item.waUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMsg) : '';
+          localUpdated += 1;
+        }
+      });
+    });
+
+    reconcileLocalQueue();
+    saveStoredLocalBatches();
+    renderAll();
+    showToast(localUpdated > 0
+      ? ('Orden cambiado a "' + label + '" (' + localUpdated + ' pendientes actualizados).')
+      : ('Orden cambiado a "' + label + '".'));
   }
 
   function computeBatchCounts(batch) {
@@ -641,6 +727,7 @@
     } else {
       state.variants = Templates.DEFAULT_VARIANTS.slice();
     }
+    state.nameOrder = Templates.normalizeNameOrder(data.nameOrder);
     state.batch = data.batch || null;
     state.queue = Array.isArray(data.queue) ? data.queue : [];
     state.activity = Array.isArray(data.activity) ? data.activity : [];
@@ -765,7 +852,7 @@
     var phoneInfo = Phone.normalizeArgentinaPhone(rawContact.telefonoRaw);
     var variantIndex = Templates.pickRandomIndex(state.variants.length, prevVariantIndex);
     var template = state.variants[variantIndex] || '';
-    var message = Templates.renderMessage(template, rawContact);
+    var message = Templates.renderMessage(template, rawContact, state.nameOrder);
     var waUrl = phoneInfo.valid ? Templates.buildWaMeUrl(phoneInfo.normalized, message) : '';
     var uid = batchUid || (Date.now() + '_' + Math.floor(Math.random() * 100000));
 
@@ -875,6 +962,7 @@
               sheetName: result.sheetName,
               detectedColumns: result.detectedColumns,
               loadedAt: new Date().toISOString(),
+              nameOrder: state.nameOrder,
               items: items
             };
 
@@ -1231,7 +1319,7 @@
     if (!item) return;
 
     var nextIdx = Templates.pickRandomIndex(state.variants.length, item.variantIndex);
-    var nextMessage = Templates.renderMessage(state.variants[nextIdx], item);
+    var nextMessage = Templates.renderMessage(state.variants[nextIdx], item, state.nameOrder);
     var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMessage) : '';
 
     if (state.serverMode) {
@@ -1276,7 +1364,7 @@
       if (item.status === 'pending') {
         var nextIdx = Templates.pickRandomIndex(state.variants.length, prev);
         prev = nextIdx;
-        var nextMessage = Templates.renderMessage(state.variants[nextIdx], item);
+        var nextMessage = Templates.renderMessage(state.variants[nextIdx], item, state.nameOrder);
         var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMessage) : '';
         updates.push({
           id: item.id,
@@ -2839,6 +2927,9 @@
     if (el.openModeSelect) {
       el.openModeSelect.value = state.openMode;
     }
+    if (el.nameOrderSelect) {
+      el.nameOrderSelect.value = state.nameOrder;
+    }
 
     renderActivity();
     renderQueue();
@@ -2905,6 +2996,9 @@
 
   function openTemplatesModal() {
     el.templatesTextarea.value = Templates.serializeVariants(state.variants);
+    if (el.modalNameOrderSelect) {
+      el.modalNameOrderSelect.value = state.nameOrder;
+    }
     updateModalVariantCount();
     el.templatesModal.classList.remove('hidden');
     el.templatesTextarea.focus();
@@ -2921,6 +3015,19 @@
       return;
     }
 
+    var nextOrder = el.modalNameOrderSelect
+      ? Templates.normalizeNameOrder(el.modalNameOrderSelect.value)
+      : state.nameOrder;
+
+    var variantsUnchanged = parsed.length === state.variants.length &&
+      parsed.every(function (v, idx) { return v === state.variants[idx]; });
+
+    if (variantsUnchanged && nextOrder !== state.nameOrder) {
+      closeTemplatesModal();
+      setNameOrder(nextOrder);
+      return;
+    }
+
     var pendingUpdates = [];
     if (state.serverMode) {
       if (state.batch) {
@@ -2929,7 +3036,7 @@
           if (item.status === 'pending') {
             var nextIdx = Templates.pickRandomIndex(parsed.length, prev);
             prev = nextIdx;
-            var nextMsg = Templates.renderMessage(parsed[nextIdx], item);
+            var nextMsg = Templates.renderMessage(parsed[nextIdx], item, nextOrder);
             var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMsg) : '';
             pendingUpdates.push({
               id: item.id,
@@ -2945,11 +3052,13 @@
         method: 'PUT',
         body: {
           variants: parsed,
-          pendingUpdates: pendingUpdates
+          pendingUpdates: pendingUpdates,
+          nameOrder: nextOrder
         }
       }).then(function (resp) {
         if (typeof resp.revision === 'number') state.revision = resp.revision;
         state.variants = resp.variants || parsed;
+        state.nameOrder = Templates.normalizeNameOrder(resp.nameOrder || nextOrder);
         if (resp.batch !== undefined) state.batch = resp.batch;
         if (Array.isArray(resp.queue)) state.queue = resp.queue;
         if (resp.activityEntry) prependActivity(resp.activityEntry);
@@ -2970,7 +3079,7 @@
         if (item.status === 'pending') {
           var nextIdx = Templates.pickRandomIndex(parsed.length, prevLocal);
           prevLocal = nextIdx;
-          var nextMsg = Templates.renderMessage(parsed[nextIdx], item);
+          var nextMsg = Templates.renderMessage(parsed[nextIdx], item, nextOrder);
           var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMsg) : '';
           item.variantIndex = nextIdx;
           item.message = nextMsg;
@@ -2980,7 +3089,9 @@
     });
 
     state.variants = parsed;
+    state.nameOrder = nextOrder;
     saveStoredVariants();
+    saveStoredNameOrder();
     reconcileLocalQueue();
     saveStoredLocalBatches();
     closeTemplatesModal();
@@ -3091,14 +3202,16 @@
     deleteBatchById(displayed.id);
   });
 
-  el.btnSampleExcel.addEventListener('click', function () {
-    Excel.downloadSampleExcel();
-  });
-
   el.btnOpenNext.addEventListener('click', openNextPending);
 
   if (el.btnOpenRound) {
     el.btnOpenRound.addEventListener('click', openRoundViaAdb);
+  }
+
+  if (el.nameOrderSelect) {
+    el.nameOrderSelect.addEventListener('change', function (e) {
+      setNameOrder(e.target.value);
+    });
   }
 
   if (el.openModeSelect) {
@@ -3204,8 +3317,14 @@
 
   window.addEventListener('storage', function (e) {
     if (state.serverMode) return;
-    if (e.key === STORAGE_QUEUE_KEY || e.key === STORAGE_BATCH_KEY || e.key === STORAGE_VARIANTS_KEY) {
+    if (
+      e.key === STORAGE_QUEUE_KEY ||
+      e.key === STORAGE_BATCH_KEY ||
+      e.key === STORAGE_VARIANTS_KEY ||
+      e.key === STORAGE_NAME_ORDER_KEY
+    ) {
       state.variants = loadStoredVariants();
+      state.nameOrder = loadStoredNameOrder();
       state.localBatches = loadStoredLocalBatches();
       reconcileLocalQueue();
       renderAll();

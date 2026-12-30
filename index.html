@@ -26,9 +26,6 @@
           <span class="live-dot" aria-hidden="true"></span>
           <span id="liveBadgeText">En vivo</span>
         </span>
-        <button type="button" id="btnSampleExcel" class="btn btn-ghost">
-          Descargar Excel de ejemplo
-        </button>
         <a href="cola.html" id="btnOpenQueuePage" class="btn btn-secondary">
           Cola de lotes (<span id="queueNavCount">0</span>)
         </a>
@@ -168,10 +165,16 @@
             <button type="button" class="filter-pill active" data-filter="all">Todos</button>
             <button type="button" class="filter-pill" data-filter="pending">Pendientes</button>
             <button type="button" class="filter-pill" data-filter="sent">Enviados</button>
-            <button type="button" class="filter-pill" data-filter="error">Con error</button>
           </div>
 
           <div class="controls-right">
+            <label class="mode-select-wrap" title="Elegí si en el mensaje aparece primero el nombre o el apellido">
+              <span>Orden en mensaje:</span>
+              <select id="nameOrderSelect" class="mode-select">
+                <option value="nombre_apellido">Nombre Apellido</option>
+                <option value="apellido_nombre">Apellido Nombre</option>
+              </select>
+            </label>
             <label class="mode-select-wrap" title="Elegí cómo abrir los enlaces de WhatsApp">
               <span>Abrir con:</span>
               <select id="openModeSelect" class="mode-select">
@@ -281,6 +284,13 @@
       <div class="modal-toolbar">
         <span id="modalVariantCount" class="meta-chip">100 variantes detectadas</span>
         <div class="modal-toolbar-actions">
+          <label class="mode-select-wrap" title="Cambiá el orden entre nombre y apellido en los mensajes">
+            <span>Orden:</span>
+            <select id="modalNameOrderSelect" class="mode-select">
+              <option value="nombre_apellido">Nombre Apellido (Ej: Juan Pérez)</option>
+              <option value="apellido_nombre">Apellido Nombre (Ej: Pérez Juan)</option>
+            </select>
+          </label>
           <button type="button" id="btnStripDoc" class="btn btn-ghost btn-sm">Quitar (Doc. {{documento}})</button>
           <button type="button" id="btnRestoreDefaults" class="btn btn-ghost btn-sm">Restaurar 100 originales</button>
         </div>

@@ -898,6 +898,39 @@ async function handleApiRequest(req, res, pathname) {
     });
   }
 
+  if (pathname === '/api/settings/name-order' && req.method === 'PUT') {
+    let body;
+    try {
+      body = await readJsonBody(req, 4096);
+    } catch (err) {
+      return sendEmpty(res, err && err.statusCode === 413 ? 413 : 400);
+    }
+
+    const rawOrder = body && body.nameOrder;
+    if (rawOrder !== 'nombre_apellido' && rawOrder !== 'apellido_nombre') {
+      return sendJson(res, 400, { ok: false, error: 'Orden inválido (usar nombre_apellido o apellido_nombre).' });
+    }
+
+    const result = store.setNameOrder(rawOrder);
+    if (!result.unchanged) {
+      broadcastSse('state_refresh', {
+        reason: 'name_order_updated',
+        revision: result.revision,
+        activityEntry: result.activityEntry
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      nameOrder: result.nameOrder,
+      updatedCount: result.updatedCount,
+      batch: result.batch,
+      queue: result.queue,
+      activityEntry: result.activityEntry
+    });
+  }
+
   if (pathname === '/api/variants' && req.method === 'PUT') {
     let body;
     try {
@@ -910,7 +943,7 @@ async function handleApiRequest(req, res, pathname) {
       return sendJson(res, 400, { ok: false, error: 'Ingresá al menos una variante.' });
     }
 
-    const result = store.saveVariants(body.variants, body.pendingUpdates || []);
+    const result = store.saveVariants(body.variants, body.pendingUpdates || [], body.nameOrder);
     broadcastSse('state_refresh', {
       reason: 'variants_updated',
       revision: result.revision,
@@ -921,6 +954,7 @@ async function handleApiRequest(req, res, pathname) {
       ok: true,
       revision: result.revision,
       variants: result.variants,
+      nameOrder: result.nameOrder,
       batch: result.batch,
       queue: result.queue,
       activityEntry: result.activityEntry

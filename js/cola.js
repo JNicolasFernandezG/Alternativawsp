@@ -4,6 +4,7 @@
   var STORAGE_BATCH_KEY = 'asistodo_wame_batch_v1';
   var STORAGE_QUEUE_KEY = 'asistodo_wame_queue_v2';
   var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v3';
+  var STORAGE_NAME_ORDER_KEY = 'asistodo_wame_name_order_v1';
 
   var Templates = window.AsistodoTemplates;
   var Phone = window.AsistodoPhone;
@@ -14,6 +15,7 @@
     revision: 0,
     connectedClients: 1,
     variants: loadStoredVariants(),
+    nameOrder: loadStoredNameOrder(),
     localBatches: loadStoredLocalBatches(),
     queue: [],
     uploading: false
@@ -28,6 +30,7 @@
     fileInput: document.getElementById('fileInput'),
     liveBadge: document.getElementById('liveBadge'),
     liveBadgeText: document.getElementById('liveBadgeText'),
+    btnSampleExcel: document.getElementById('btnSampleExcel'),
     btnAddExcel: document.getElementById('btnAddExcel'),
     btnLogout: document.getElementById('btnLogout'),
 
@@ -70,6 +73,13 @@
       }
     } catch (_) {}
     return Templates.DEFAULT_VARIANTS.slice();
+  }
+
+  function loadStoredNameOrder() {
+    try {
+      return Templates.normalizeNameOrder(localStorage.getItem(STORAGE_NAME_ORDER_KEY));
+    } catch (_) {}
+    return 'nombre_apellido';
   }
 
   function loadStoredLocalBatches() {
@@ -288,6 +298,7 @@
         } else {
           state.variants = Templates.DEFAULT_VARIANTS.slice();
         }
+        state.nameOrder = Templates.normalizeNameOrder(data.nameOrder);
         state.queue = Array.isArray(data.queue) ? data.queue : [];
         if (typeof data.clients === 'number') {
           setLiveBadgeState(true, data.clients);
@@ -358,7 +369,7 @@
     var phoneInfo = Phone.normalizeArgentinaPhone(rawContact.telefonoRaw);
     var variantIndex = Templates.pickRandomIndex(state.variants.length, prevVariantIndex);
     var template = state.variants[variantIndex] || '';
-    var message = Templates.renderMessage(template, rawContact);
+    var message = Templates.renderMessage(template, rawContact, state.nameOrder);
     var waUrl = phoneInfo.valid ? Templates.buildWaMeUrl(phoneInfo.normalized, message) : '';
     var uid = batchUid || (Date.now() + '_' + Math.floor(Math.random() * 100000));
 
@@ -466,6 +477,7 @@
               sheetName: result.sheetName,
               detectedColumns: result.detectedColumns,
               loadedAt: new Date().toISOString(),
+              nameOrder: state.nameOrder,
               items: items
             };
 
@@ -1229,6 +1241,12 @@
   }
 
   // Event listeners
+  if (el.btnSampleExcel) {
+    el.btnSampleExcel.addEventListener('click', function () {
+      Excel.downloadSampleExcel();
+    });
+  }
+
   el.btnAddExcel.addEventListener('click', function () {
     el.fileInput.click();
   });
@@ -1247,8 +1265,14 @@
 
   window.addEventListener('storage', function (e) {
     if (state.serverMode) return;
-    if (e.key === STORAGE_QUEUE_KEY || e.key === STORAGE_BATCH_KEY || e.key === STORAGE_VARIANTS_KEY) {
+    if (
+      e.key === STORAGE_QUEUE_KEY ||
+      e.key === STORAGE_BATCH_KEY ||
+      e.key === STORAGE_VARIANTS_KEY ||
+      e.key === STORAGE_NAME_ORDER_KEY
+    ) {
       state.variants = loadStoredVariants();
+      state.nameOrder = loadStoredNameOrder();
       state.localBatches = loadStoredLocalBatches();
       reconcileLocalQueue();
       renderAll();

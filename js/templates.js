@@ -138,11 +138,23 @@
       .trim();
   }
 
-  function renderMessage(template, contact) {
+  function normalizeNameOrder(order) {
+    return order === 'apellido_nombre' ? 'apellido_nombre' : 'nombre_apellido';
+  }
+
+  function renderMessage(template, contact, nameOrder) {
     var nombre = (contact && contact.nombre ? String(contact.nombre) : '').trim();
     var apellido = (contact && contact.apellido ? String(contact.apellido) : '').trim();
+    var order = normalizeNameOrder(nameOrder);
 
-    var text = stripDocumentoPlaceholder(template)
+    var text = stripDocumentoPlaceholder(template);
+    if (order === 'apellido_nombre') {
+      text = text.replace(/\{\{\s*nombre\s*\}\}([ \t]+)\{\{\s*apellido\s*\}\}/gi, '{{apellido}}$1{{nombre}}');
+    } else {
+      text = text.replace(/\{\{\s*apellido\s*\}\}([ \t]+)\{\{\s*nombre\s*\}\}/gi, '{{nombre}}$1{{apellido}}');
+    }
+
+    text = text
       .replace(/\{\{\s*nombre\s*\}\}/gi, nombre)
       .replace(/\{\{\s*apellido\s*\}\}/gi, apellido);
 
@@ -194,6 +206,7 @@
     parseVariants: parseVariants,
     serializeVariants: serializeVariants,
     stripDocumentoPlaceholder: stripDocumentoPlaceholder,
+    normalizeNameOrder: normalizeNameOrder,
     renderMessage: renderMessage,
     pickRandomIndex: pickRandomIndex,
     buildWaMeUrl: buildWaMeUrl,
