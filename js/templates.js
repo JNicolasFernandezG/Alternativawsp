@@ -139,7 +139,7 @@
   }
 
   function normalizeNameOrder(order) {
-    return order === 'apellido_nombre' ? 'apellido_nombre' : 'nombre_apellido';
+    return order === 'nombre_apellido' ? 'nombre_apellido' : 'apellido_nombre';
   }
 
   function renderMessage(template, contact, nameOrder) {

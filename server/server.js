@@ -684,6 +684,13 @@ async function handleApiRequest(req, res, pathname) {
       return sendEmpty(res, 400);
     }
 
+    // Drenar body opcional antes de responder para evitar cortes keep-alive detrás de Nginx
+    try {
+      await readRequestBody(req, 4096);
+    } catch (err) {
+      return sendEmpty(res, err && err.statusCode === 413 ? 413 : 400);
+    }
+
     const result = store.activateBatch(batchId);
     if (!result) {
       return sendEmpty(res, 404);
@@ -703,6 +710,7 @@ async function handleApiRequest(req, res, pathname) {
     return sendJson(res, 200, {
       ok: true,
       revision: result.revision,
+      pausedBatch: result.pausedBatch || null,
       batch: result.batch,
       queue: result.queue,
       activityEntry: result.activityEntry

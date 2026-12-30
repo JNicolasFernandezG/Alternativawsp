@@ -168,18 +168,9 @@
           </div>
 
           <div class="controls-right">
-            <label class="mode-select-wrap" title="Elegí si en el mensaje aparece primero el nombre o el apellido">
-              <span>Orden en mensaje:</span>
-              <select id="nameOrderSelect" class="mode-select">
-                <option value="nombre_apellido">Nombre Apellido</option>
-                <option value="apellido_nombre">Apellido Nombre</option>
-              </select>
-            </label>
             <label class="mode-select-wrap" title="Elegí cómo abrir los enlaces de WhatsApp">
               <span>Abrir con:</span>
               <select id="openModeSelect" class="mode-select">
-                <option value="desktop">WhatsApp Desktop (misma app)</option>
-                <option value="wame">wa.me (pestaña nueva)</option>
                 <option value="web">WhatsApp Web (pestaña nueva)</option>
                 <option value="adb">Celular USB (ADB)</option>
               </select>
@@ -287,8 +278,8 @@
           <label class="mode-select-wrap" title="Cambiá el orden entre nombre y apellido en los mensajes">
             <span>Orden:</span>
             <select id="modalNameOrderSelect" class="mode-select">
-              <option value="nombre_apellido">Nombre Apellido (Ej: Juan Pérez)</option>
               <option value="apellido_nombre">Apellido Nombre (Ej: Pérez Juan)</option>
+              <option value="nombre_apellido">Nombre Apellido (Ej: Juan Pérez)</option>
             </select>
           </label>
           <button type="button" id="btnStripDoc" class="btn btn-ghost btn-sm">Quitar (Doc. {{documento}})</button>

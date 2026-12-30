@@ -4,7 +4,7 @@
   var STORAGE_BATCH_KEY = 'asistodo_wame_batch_v1';
   var STORAGE_QUEUE_KEY = 'asistodo_wame_queue_v2';
   var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v3';
-  var STORAGE_NAME_ORDER_KEY = 'asistodo_wame_name_order_v1';
+  var STORAGE_NAME_ORDER_KEY = 'asistodo_wame_name_order_v2';
   var STORAGE_OPEN_MODE_KEY = 'asistodo_wame_open_mode_v1';
   var STORAGE_ADB_URL_KEY = 'asistodo_wame_adb_url_v1';
   var STORAGE_ADB_PACKAGE_KEY = 'asistodo_wame_adb_pkg_v1';
@@ -94,7 +94,6 @@
     progressBar: document.getElementById('progressBar'),
     progressText: document.getElementById('progressText'),
 
-    nameOrderSelect: document.getElementById('nameOrderSelect'),
     openModeSelect: document.getElementById('openModeSelect'),
     adbPanel: document.getElementById('adbPanel'),
     adbStatusDot: document.getElementById('adbStatusDot'),
@@ -142,13 +141,13 @@
   function loadStoredOpenMode() {
     try {
       var mode = localStorage.getItem(STORAGE_OPEN_MODE_KEY);
-      if (mode === 'desktop' || mode === 'wame' || mode === 'web' || mode === 'adb') {
+      if (mode === 'web' || mode === 'adb') {
         return mode;
       }
     } catch (_) {
       // Ignore storage errors
     }
-    return 'wame';
+    return 'web';
   }
 
   function saveStoredOpenMode() {
@@ -305,7 +304,7 @@
     } catch (_) {
       // Ignore storage errors
     }
-    return 'nombre_apellido';
+    return 'apellido_nombre';
   }
 
   function saveStoredNameOrder() {
@@ -320,14 +319,12 @@
   function setNameOrder(nextOrder) {
     var normalized = Templates.normalizeNameOrder(nextOrder);
     if (normalized === state.nameOrder) {
-      if (el.nameOrderSelect) el.nameOrderSelect.value = state.nameOrder;
       return;
     }
 
     var label = normalized === 'apellido_nombre' ? 'Apellido Nombre' : 'Nombre Apellido';
 
     if (state.serverMode) {
-      if (el.nameOrderSelect) el.nameOrderSelect.disabled = true;
       apiFetch('/api/settings/name-order', {
         method: 'PUT',
         body: { nameOrder: normalized }
@@ -346,10 +343,7 @@
       }).catch(function (err) {
         if (err && err.message !== 'SESSION_EXPIRED') {
           showToast('Error al cambiar el orden del mensaje: ' + err.message);
-          if (el.nameOrderSelect) el.nameOrderSelect.value = state.nameOrder;
         }
-      }).finally(function () {
-        if (el.nameOrderSelect) el.nameOrderSelect.disabled = false;
       });
       return;
     }
@@ -727,8 +721,12 @@
     } else {
       state.variants = Templates.DEFAULT_VARIANTS.slice();
     }
+    var prevActiveId = state.batch ? state.batch.id : null;
     state.nameOrder = Templates.normalizeNameOrder(data.nameOrder);
     state.batch = data.batch || null;
+    if ((state.batch ? state.batch.id : null) !== prevActiveId) {
+      state.adbLastRound = [];
+    }
     state.queue = Array.isArray(data.queue) ? data.queue : [];
     state.activity = Array.isArray(data.activity) ? data.activity : [];
     if (typeof data.clients === 'number') {
@@ -2927,9 +2925,6 @@
     if (el.openModeSelect) {
       el.openModeSelect.value = state.openMode;
     }
-    if (el.nameOrderSelect) {
-      el.nameOrderSelect.value = state.nameOrder;
-    }
 
     renderActivity();
     renderQueue();
@@ -3208,15 +3203,9 @@
     el.btnOpenRound.addEventListener('click', openRoundViaAdb);
   }
 
-  if (el.nameOrderSelect) {
-    el.nameOrderSelect.addEventListener('change', function (e) {
-      setNameOrder(e.target.value);
-    });
-  }
-
   if (el.openModeSelect) {
     el.openModeSelect.addEventListener('change', function (e) {
-      state.openMode = e.target.value || 'wame';
+      state.openMode = e.target.value === 'adb' ? 'adb' : 'web';
       saveStoredOpenMode();
       renderStats();
       renderAdbPanel();

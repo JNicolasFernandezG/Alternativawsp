@@ -4,7 +4,7 @@
   var STORAGE_BATCH_KEY = 'asistodo_wame_batch_v1';
   var STORAGE_QUEUE_KEY = 'asistodo_wame_queue_v2';
   var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v3';
-  var STORAGE_NAME_ORDER_KEY = 'asistodo_wame_name_order_v1';
+  var STORAGE_NAME_ORDER_KEY = 'asistodo_wame_name_order_v2';
 
   var Templates = window.AsistodoTemplates;
   var Phone = window.AsistodoPhone;
@@ -58,7 +58,6 @@
     btnClearCompleted: document.getElementById('btnClearCompleted'),
     completedQueueList: document.getElementById('completedQueueList'),
 
-    queueDropbar: document.getElementById('queueDropbar'),
     toast: document.getElementById('toast')
   };
 
@@ -79,7 +78,7 @@
     try {
       return Templates.normalizeNameOrder(localStorage.getItem(STORAGE_NAME_ORDER_KEY));
     } catch (_) {}
-    return 'nombre_apellido';
+    return 'apellido_nombre';
   }
 
   function loadStoredLocalBatches() {
@@ -588,9 +587,19 @@
   }
 
   function moveBatchById(batchId, direction) {
+    var activeEntry = state.queue.find(function (q) { return q.status === 'active'; }) || null;
     var queuedIds = state.queue
       .filter(function (q) { return q.status === 'queued'; })
       .map(function (q) { return q.id; });
+
+    // Bajar el lote en ejecución -> lo pausa y ejecuta el Siguiente
+    if (activeEntry && activeEntry.id === batchId) {
+      if (direction === 'down' && queuedIds.length > 0) {
+        activateBatchById(queuedIds[0]);
+      }
+      return;
+    }
+
     var idx = queuedIds.indexOf(batchId);
     if (idx === -1) return;
 
@@ -599,6 +608,12 @@
       queuedIds.splice(idx, 1);
       queuedIds.unshift(batchId);
       reorderQueuedBatches(queuedIds);
+      return;
+    }
+
+    // Subir el primer lote en espera (Siguiente) -> pausa el actual en ejecución y activa este
+    if (direction === 'up' && idx === 0) {
+      activateBatchById(batchId);
       return;
     }
 
@@ -619,7 +634,9 @@
         if (typeof resp.revision === 'number') state.revision = resp.revision;
         if (Array.isArray(resp.queue)) state.queue = resp.queue;
         renderAll();
-        if (resp.batch) {
+        if (resp.pausedBatch && resp.batch) {
+          showToast('Pausado "' + resp.pausedBatch.fileName + '" (' + resp.pausedBatch.sentCount + ' env., ' + resp.pausedBatch.pendingCount + ' pend.) · En ejecución: "' + resp.batch.fileName + '"');
+        } else if (resp.batch) {
           showToast('Ahora en ejecución: "' + resp.batch.fileName + '"');
         }
       }).catch(function (err) {
@@ -633,12 +650,15 @@
     var target = state.localBatches.find(function (b) { return b.id === batchId; });
     if (!target || target.status === 'active') return;
 
-    var queuedOrders = state.localBatches
-      .filter(function (b) { return b.status === 'queued'; })
-      .map(function (b) { return Number(b.queueOrder || 0); });
-    var minOrder = queuedOrders.length > 0 ? Math.min.apply(null, queuedOrders) : Number(target.queueOrder || 1);
-
     var currentActive = state.localBatches.find(function (b) { return b.status === 'active'; });
+    var otherQueued = sortLocalBatches(
+      state.localBatches.filter(function (b) {
+        return b.status === 'queued' && b.id !== target.id && (!currentActive || b.id !== currentActive.id);
+      })
+    );
+
+    var pausedInfo = null;
+    var nextQueuedList = [];
     if (currentActive && currentActive.id !== target.id) {
       var activeCounts = computeBatchCounts(currentActive);
       if (activeCounts.pendingCount === 0) {
@@ -647,17 +667,32 @@
       } else {
         currentActive.status = 'queued';
         currentActive.completedAt = null;
-        currentActive.queueOrder = minOrder - 1;
+        nextQueuedList.push(currentActive);
+        pausedInfo = {
+          fileName: currentActive.fileName,
+          sentCount: activeCounts.sentCount,
+          pendingCount: activeCounts.pendingCount
+        };
       }
     }
 
+    otherQueued.forEach(function (q) { nextQueuedList.push(q); });
+
     target.status = 'active';
     target.completedAt = null;
-    target.queueOrder = minOrder - 2;
+    target.queueOrder = 10;
+    for (var i = 0; i < nextQueuedList.length; i++) {
+      nextQueuedList[i].queueOrder = 20 + i * 10;
+    }
+
     reconcileLocalQueue();
     saveStoredLocalBatches();
     renderAll();
-    showToast('Ahora en ejecución: "' + target.fileName + '"');
+    if (pausedInfo) {
+      showToast('Pausado "' + pausedInfo.fileName + '" (' + pausedInfo.sentCount + ' env., ' + pausedInfo.pendingCount + ' pend.) · En ejecución: "' + target.fileName + '"');
+    } else {
+      showToast('Ahora en ejecución: "' + target.fileName + '"');
+    }
   }
 
   function deleteBatchById(batchId) {
@@ -805,13 +840,14 @@
   }
 
   function clearDragIndicators() {
-    document.querySelectorAll('.queue-item.drag-over-top, .queue-item.drag-over-bottom, .queue-item.dragging').forEach(function (node) {
-      node.classList.remove('drag-over-top', 'drag-over-bottom', 'dragging');
+    document.querySelectorAll('.queue-item.drag-over-top, .queue-item.drag-over-bottom, .queue-item.dragging, .active-drop-target.drag-over-active').forEach(function (node) {
+      node.classList.remove('drag-over-top', 'drag-over-bottom', 'dragging', 'drag-over-active');
     });
   }
 
-  function renderActiveBatch(activeEntry) {
+  function renderActiveBatch(activeEntry, hasQueued) {
     el.activeBatchContainer.innerHTML = '';
+    el.activeBatchContainer.classList.add('active-drop-target');
 
     if (!activeEntry) {
       el.activeStatusChip.className = 'queue-badge queue-badge-completed';
@@ -872,6 +908,18 @@
     var actionsDiv = document.createElement('div');
     actionsDiv.className = 'queue-item-actions';
 
+    if (hasQueued) {
+      var pauseDownBtn = document.createElement('button');
+      pauseDownBtn.type = 'button';
+      pauseDownBtn.className = 'btn btn-secondary btn-sm';
+      pauseDownBtn.textContent = '↓ Pausar';
+      pauseDownBtn.title = 'Pausar este lote donde quedó (pasa a Siguiente) y ejecutar el próximo';
+      pauseDownBtn.addEventListener('click', function () {
+        moveBatchById(activeEntry.id, 'down');
+      });
+      actionsDiv.appendChild(pauseDownBtn);
+    }
+
     var delBtn = document.createElement('button');
     delBtn.type = 'button';
     delBtn.className = 'btn btn-danger-ghost btn-sm';
@@ -887,7 +935,7 @@
   }
 
   function renderWaitingQueue(queuedEntries) {
-    el.waitingCountBadge.textContent = queuedEntries.length + (queuedEntries.length === 1 ? ' en espera' : ' en espera');
+    el.waitingCountBadge.textContent = queuedEntries.length + ' en espera';
     el.waitingQueueList.innerHTML = '';
 
     if (queuedEntries.length === 0) {
@@ -896,15 +944,21 @@
     }
     el.emptyWaitingState.classList.add('hidden');
 
+    var hasActive = state.queue.some(function (q) { return q.status === 'active'; });
     var fragment = document.createDocumentFragment();
     queuedEntries.forEach(function (entry, idx) {
       var isNext = idx === 0;
+      var isPaused = entry.sentCount > 0 && entry.pendingCount > 0;
       var li = document.createElement('li');
       li.className = 'queue-item queue-item-draggable ' + (isNext ? 'queue-item-next' : 'queue-item-waiting');
       li.setAttribute('draggable', 'true');
       li.setAttribute('data-batch-id', String(entry.id));
 
       li.addEventListener('dragstart', function (e) {
+        if (e.target && e.target.closest && e.target.closest('button')) {
+          e.preventDefault();
+          return;
+        }
         draggedBatchId = entry.id;
         li.classList.add('dragging');
         if (e.dataTransfer) {
@@ -966,7 +1020,7 @@
       var handleSpan = document.createElement('span');
       handleSpan.className = 'drag-handle';
       handleSpan.textContent = '⋮⋮';
-      handleSpan.title = 'Arrastrá para mover según importancia';
+      handleSpan.title = 'Arrastrá para mover según importancia (o soltalo arriba para ejecutar ahora)';
       handleSpan.setAttribute('aria-hidden', 'true');
       mainDiv.appendChild(handleSpan);
 
@@ -986,6 +1040,14 @@
       badge.className = isNext ? 'queue-badge queue-badge-next' : 'queue-badge queue-badge-waiting';
       badge.textContent = isNext ? '➜ Siguiente' : '⏳ En cola de espera';
       topRow.appendChild(badge);
+
+      if (isPaused) {
+        var pausedBadge = document.createElement('span');
+        pausedBadge.className = 'queue-badge queue-badge-paused';
+        pausedBadge.textContent = '⏸ Pausado';
+        pausedBadge.title = 'Retomará desde el próximo contacto pendiente (' + entry.sentCount + ' ya enviados)';
+        topRow.appendChild(pausedBadge);
+      }
 
       var nameSpan = document.createElement('span');
       nameSpan.className = 'queue-item-name';
@@ -1007,13 +1069,24 @@
       var actionsDiv = document.createElement('div');
       actionsDiv.className = 'queue-item-actions';
 
+      function bindSafeActionBtn(btn, handler) {
+        btn.setAttribute('draggable', 'false');
+        btn.addEventListener('mousedown', function (e) {
+          e.stopPropagation();
+        });
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          handler();
+        });
+      }
+
       if (idx > 0) {
         var topBtn = document.createElement('button');
         topBtn.type = 'button';
         topBtn.className = 'btn btn-secondary btn-sm';
         topBtn.textContent = '⇈ Al frente';
         topBtn.title = 'Mover al primer lugar de la cola (Siguiente)';
-        topBtn.addEventListener('click', function () {
+        bindSafeActionBtn(topBtn, function () {
           moveBatchById(entry.id, 'top');
         });
         actionsDiv.appendChild(topBtn);
@@ -1023,10 +1096,12 @@
       upBtn.type = 'button';
       upBtn.className = 'icon-btn';
       upBtn.textContent = '↑';
-      upBtn.title = 'Subir prioridad';
+      upBtn.title = (idx === 0 && hasActive)
+        ? 'Pausar el lote en ejecución y pasar este a En ejecución'
+        : 'Subir prioridad';
       upBtn.setAttribute('aria-label', 'Subir prioridad de ' + entry.fileName);
-      upBtn.disabled = idx === 0;
-      upBtn.addEventListener('click', function () {
+      upBtn.disabled = idx === 0 && !hasActive;
+      bindSafeActionBtn(upBtn, function () {
         moveBatchById(entry.id, 'up');
       });
       actionsDiv.appendChild(upBtn);
@@ -1038,7 +1113,7 @@
       downBtn.title = 'Bajar prioridad';
       downBtn.setAttribute('aria-label', 'Bajar prioridad de ' + entry.fileName);
       downBtn.disabled = idx === queuedEntries.length - 1;
-      downBtn.addEventListener('click', function () {
+      bindSafeActionBtn(downBtn, function () {
         moveBatchById(entry.id, 'down');
       });
       actionsDiv.appendChild(downBtn);
@@ -1047,8 +1122,8 @@
       runBtn.type = 'button';
       runBtn.className = 'btn btn-whatsapp-outline btn-sm';
       runBtn.textContent = 'Ejecutar ahora';
-      runBtn.title = 'Poner este Excel en ejecución ahora (el actual pasará a Siguiente)';
-      runBtn.addEventListener('click', function () {
+      runBtn.title = 'Pausar el lote actual donde quedó y ejecutar este Excel ahora';
+      bindSafeActionBtn(runBtn, function () {
         activateBatchById(entry.id);
       });
       actionsDiv.appendChild(runBtn);
@@ -1058,7 +1133,7 @@
       delBtn.className = 'btn btn-danger-ghost btn-sm';
       delBtn.textContent = 'Eliminar';
       delBtn.title = 'Eliminar "' + entry.fileName + '" de la cola';
-      delBtn.addEventListener('click', function () {
+      bindSafeActionBtn(delBtn, function () {
         deleteBatchById(entry.id);
       });
       actionsDiv.appendChild(delBtn);
@@ -1202,9 +1277,33 @@
     el.queueBoard.classList.remove('hidden');
     el.btnClearQueue.classList.toggle('hidden', queue.length <= 1);
 
-    renderActiveBatch(activeEntry);
+    renderActiveBatch(activeEntry, queuedEntries.length > 0);
     renderWaitingQueue(queuedEntries);
     renderCompletedQueue(completedEntries);
+  }
+
+  function bindActiveBatchDropTarget() {
+    if (!el.activeBatchContainer) return;
+    el.activeBatchContainer.addEventListener('dragover', function (e) {
+      if (draggedBatchId === null) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      el.activeBatchContainer.classList.add('drag-over-active');
+    });
+    el.activeBatchContainer.addEventListener('dragleave', function (e) {
+      if (!el.activeBatchContainer.contains(e.relatedTarget)) {
+        el.activeBatchContainer.classList.remove('drag-over-active');
+      }
+    });
+    el.activeBatchContainer.addEventListener('drop', function (e) {
+      if (draggedBatchId === null) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var targetId = draggedBatchId;
+      draggedBatchId = null;
+      clearDragIndicators();
+      activateBatchById(targetId);
+    });
   }
 
   function bindFileDropTarget(node) {
@@ -1258,7 +1357,7 @@
   });
 
   bindFileDropTarget(el.emptyDropzone);
-  bindFileDropTarget(el.queueDropbar);
+  bindActiveBatchDropTarget();
 
   el.btnClearCompleted.addEventListener('click', clearCompletedBatches);
   el.btnClearQueue.addEventListener('click', clearEntireQueue);

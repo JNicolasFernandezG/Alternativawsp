@@ -1503,6 +1503,22 @@ body {
   border: 1px solid #0f172a;
 }
 
+.queue-badge-paused {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
+
+.active-drop-target {
+  border-radius: var(--radius-sm);
+  transition: box-shadow 0.15s ease, background 0.15s ease;
+}
+
+.active-drop-target.drag-over-active {
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.35);
+  background: #dcfce7;
+}
+
 .queue-drop-hint {
   margin-top: 10px;
   font-size: 0.76rem;
@@ -1663,45 +1679,4 @@ body {
   color: var(--text-muted);
   font-size: 0.85rem;
   text-align: center;
-}
-
-.queue-dropbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 14px 18px;
-  border-radius: var(--radius);
-  border: 2px dashed var(--border-strong);
-  background: var(--surface);
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.queue-dropbar:hover,
-.queue-dropbar:focus-visible,
-.queue-dropbar.dragover {
-  border-color: var(--wa);
-  background: #f0fdf4;
-  outline: none;
-}
-
-.queue-dropbar strong {
-  display: block;
-  font-size: 0.9rem;
-  color: var(--text);
-}
-
-.queue-dropbar span {
-  font-size: 0.8rem;
-  color: var(--text-muted);
-}
-
-.queue-dropbar code {
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 0.75rem;
 }

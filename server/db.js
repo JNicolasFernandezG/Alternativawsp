@@ -374,7 +374,7 @@ function createStore(dbPath) {
 
   function getNameOrder() {
     const row = stmtGetMeta.get('name_order');
-    return Templates.normalizeNameOrder(row ? row.value : 'nombre_apellido');
+    return Templates.normalizeNameOrder(row ? row.value : 'apellido_nombre');
   }
 
   function rerenderOpenPendingForNameOrder(order, variantsOverride) {
@@ -406,6 +406,15 @@ function createStore(dbPath) {
     }
 
     return updatedCount;
+  }
+
+  // Asegurar que por defecto el orden de mensaje sea Apellido Nombre (incluyendo pendientes ya cargados)
+  if (!stmtGetMeta.get('name_order_default_v1')) {
+    runTransaction(() => {
+      stmtSetMeta.run('name_order', 'apellido_nombre');
+      stmtSetMeta.run('name_order_default_v1', '1');
+      rerenderOpenPendingForNameOrder('apellido_nombre');
+    });
   }
 
   function buildBatchObject(batchRow) {
@@ -671,6 +680,57 @@ function createStore(dbPath) {
     });
   }
 
+  function activateBatchInternal(target) {
+    const currentActive = stmtGetActiveBatch.get();
+    const otherQueued = stmtGetQueuedBatches
+      .all()
+      .filter((b) => b.id !== target.id && (!currentActive || b.id !== currentActive.id));
+
+    let pausedBatch = null;
+    const nextQueuedList = [];
+
+    if (currentActive && currentActive.id !== target.id) {
+      const activeCounts = getBatchCounts(currentActive.id);
+      if (activeCounts.pendingCount === 0) {
+        stmtSetBatchStatus.run('completed', new Date().toISOString(), currentActive.id);
+      } else {
+        stmtSetBatchStatus.run('queued', null, currentActive.id);
+        nextQueuedList.push(currentActive);
+        pausedBatch = {
+          id: currentActive.id,
+          fileName: currentActive.file_name,
+          sentCount: activeCounts.sentCount,
+          pendingCount: activeCounts.pendingCount
+        };
+      }
+    }
+
+    for (const q of otherQueued) {
+      nextQueuedList.push(q);
+    }
+
+    // Re-numerar siempre con valores positivos (10 activo, 20, 30, ... en cola)
+    stmtSetBatchStatus.run('active', null, target.id);
+    stmtSetBatchOrder.run(10, target.id);
+    for (let i = 0; i < nextQueuedList.length; i++) {
+      stmtSetBatchOrder.run(20 + i * 10, nextQueuedList[i].id);
+    }
+
+    const summary = pausedBatch
+      ? `Se pausó "${pausedBatch.fileName}" (${pausedBatch.sentCount} enviados, ${pausedBatch.pendingCount} pend.) · En ejecución: "${target.file_name}"`
+      : `Se puso en ejecución "${target.file_name}"`;
+    const activityEntry = recordActivity('batch_activated', summary);
+    const revision = bumpRevision();
+
+    return {
+      revision,
+      pausedBatch,
+      batch: getActiveBatch(),
+      queue: getQueueSummary(),
+      activityEntry
+    };
+  }
+
   function activateBatch(batchId) {
     return runTransaction(() => {
       const target = stmtGetBatchRowById.get(batchId);
@@ -680,6 +740,7 @@ function createStore(dbPath) {
         return {
           unchanged: true,
           revision: getRevision(),
+          pausedBatch: null,
           batch: getActiveBatch(),
           queue: getQueueSummary(),
           activityEntry: null
@@ -691,45 +752,37 @@ function createStore(dbPath) {
         return { completed: true };
       }
 
-      const currentActive = stmtGetActiveBatch.get();
-      const minRow = stmtGetMinQueuedOrder.get();
-      const minOrder = minRow && minRow.min_order !== null && minRow.min_order !== undefined
-        ? Number(minRow.min_order)
-        : target.queue_order;
-
-      if (currentActive && currentActive.id !== target.id) {
-        const activeCounts = getBatchCounts(currentActive.id);
-        if (activeCounts.pendingCount === 0) {
-          stmtSetBatchStatus.run('completed', new Date().toISOString(), currentActive.id);
-        } else {
-          stmtSetBatchStatus.run('queued', null, currentActive.id);
-          stmtSetBatchOrder.run(minOrder - 1, currentActive.id);
-        }
-      }
-
-      stmtSetBatchStatus.run('active', null, target.id);
-      stmtSetBatchOrder.run(minOrder - 2, target.id);
-      const activityEntry = recordActivity(
-        'batch_activated',
-        `Se puso en ejecución "${target.file_name}"`
-      );
-      const revision = bumpRevision();
-
-      return {
-        revision,
-        batch: getActiveBatch(),
-        queue: getQueueSummary(),
-        activityEntry
-      };
+      return activateBatchInternal(target);
     });
   }
 
   function moveBatchInQueue(batchId, direction) {
     return runTransaction(() => {
+      const currentActive = stmtGetActiveBatch.get();
       const queued = stmtGetQueuedBatches.all();
+
+      // Bajar el lote actualmente en ejecución: lo pausa y pasa al Siguiente
+      if (currentActive && currentActive.id === batchId) {
+        if (direction === 'down' && queued.length > 0) {
+          return activateBatchInternal(queued[0]);
+        }
+        return {
+          unchanged: true,
+          revision: getRevision(),
+          batch: getActiveBatch(),
+          queue: getQueueSummary(),
+          activityEntry: null
+        };
+      }
+
       const idx = queued.findIndex((b) => b.id === batchId);
       if (idx === -1) {
         return { notQueued: true };
+      }
+
+      // Subir el primer lote en espera (Siguiente): pausa el actual en ejecución y lo activa
+      if (direction === 'up' && idx === 0) {
+        return activateBatchInternal(queued[0]);
       }
 
       const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
@@ -749,9 +802,11 @@ function createStore(dbPath) {
       reordered[idx] = reordered[swapIdx];
       reordered[swapIdx] = tmp;
 
-      const baseOrder = 100;
+      if (currentActive) {
+        stmtSetBatchOrder.run(10, currentActive.id);
+      }
       for (let i = 0; i < reordered.length; i++) {
-        stmtSetBatchOrder.run(baseOrder + i * 10, reordered[i].id);
+        stmtSetBatchOrder.run(20 + i * 10, reordered[i].id);
       }
 
       const label = direction === 'up' ? 'hacia arriba' : 'hacia abajo';
@@ -816,9 +871,12 @@ function createStore(dbPath) {
         };
       }
 
-      const baseOrder = 100;
+      const currentActive = stmtGetActiveBatch.get();
+      if (currentActive) {
+        stmtSetBatchOrder.run(10, currentActive.id);
+      }
       for (let i = 0; i < nextSequence.length; i++) {
-        stmtSetBatchOrder.run(baseOrder + i * 10, nextSequence[i].id);
+        stmtSetBatchOrder.run(20 + i * 10, nextSequence[i].id);
       }
 
       const nextFirst = nextSequence[0];
