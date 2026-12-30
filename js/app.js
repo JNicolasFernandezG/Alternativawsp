@@ -2,6 +2,7 @@
   'use strict';
 
   var STORAGE_BATCH_KEY = 'asistodo_wame_batch_v1';
+  var STORAGE_QUEUE_KEY = 'asistodo_wame_queue_v2';
   var STORAGE_VARIANTS_KEY = 'asistodo_wame_variants_v3';
   var STORAGE_OPEN_MODE_KEY = 'asistodo_wame_open_mode_v1';
   var STORAGE_ADB_URL_KEY = 'asistodo_wame_adb_url_v1';
@@ -24,7 +25,12 @@
     revision: 0,
     connectedClients: 1,
     variants: loadStoredVariants(),
-    batch: loadStoredBatch(),
+    localBatches: loadStoredLocalBatches(),
+    batch: null,
+    queue: [],
+    viewingBatchId: null,
+    viewedBatch: null,
+    uploadingQueue: false,
     activity: [],
     openMode: loadStoredOpenMode(),
     adbUrl: loadStoredAdbUrl(),
@@ -58,9 +64,25 @@
     dropzone: document.getElementById('dropzone'),
     workspaceSection: document.getElementById('workspaceSection'),
 
+    queueSection: document.getElementById('queueSection'),
+    queueCountBadge: document.getElementById('queueCountBadge'),
+    btnAddToQueue: document.getElementById('btnAddToQueue'),
+    btnClearCompleted: document.getElementById('btnClearCompleted'),
+    btnClearQueue: document.getElementById('btnClearQueue'),
+    queueRunningLabel: document.getElementById('queueRunningLabel'),
+    queueNextLabel: document.getElementById('queueNextLabel'),
+    queueWaitingLabel: document.getElementById('queueWaitingLabel'),
+    queueList: document.getElementById('queueList'),
+
+    previewBanner: document.getElementById('previewBanner'),
+    previewBannerText: document.getElementById('previewBannerText'),
+    btnPreviewActivate: document.getElementById('btnPreviewActivate'),
+    btnPreviewBack: document.getElementById('btnPreviewBack'),
+
     liveBadge: document.getElementById('liveBadge'),
     liveBadgeText: document.getElementById('liveBadgeText'),
 
+    activeBatchRoleBadge: document.getElementById('activeBatchRoleBadge'),
     fileNameLabel: document.getElementById('fileNameLabel'),
     sheetNameBadge: document.getElementById('sheetNameBadge'),
     detectedColsLabel: document.getElementById('detectedColsLabel'),
@@ -276,32 +298,215 @@
     }
   }
 
-  function loadStoredBatch() {
+  function computeBatchCounts(batch) {
+    var items = (batch && Array.isArray(batch.items)) ? batch.items : [];
+    var pendingCount = 0;
+    var sentCount = 0;
+    var errorCount = 0;
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || !it.phoneValid || it.status === 'error') {
+        errorCount += 1;
+      } else if (it.status === 'sent') {
+        sentCount += 1;
+      } else {
+        pendingCount += 1;
+      }
+    }
+    return {
+      totalCount: items.length,
+      pendingCount: pendingCount,
+      sentCount: sentCount,
+      errorCount: errorCount
+    };
+  }
+
+  function loadStoredLocalBatches() {
     try {
-      var raw = localStorage.getItem(STORAGE_BATCH_KEY);
-      if (raw) {
-        var parsed = JSON.parse(raw);
-        if (parsed && Array.isArray(parsed.items)) {
-          return parsed;
+      var rawQueue = localStorage.getItem(STORAGE_QUEUE_KEY);
+      if (rawQueue) {
+        var parsedQueue = JSON.parse(rawQueue);
+        if (Array.isArray(parsedQueue)) {
+          return parsedQueue.filter(function (b) { return b && Array.isArray(b.items); });
+        }
+      }
+      var rawLegacy = localStorage.getItem(STORAGE_BATCH_KEY);
+      if (rawLegacy) {
+        var parsedLegacy = JSON.parse(rawLegacy);
+        if (parsedLegacy && Array.isArray(parsedLegacy.items)) {
+          return [Object.assign({
+            id: 1,
+            queueOrder: 1,
+            status: 'active',
+            completedAt: null
+          }, parsedLegacy)];
         }
       }
     } catch (_) {
       // Ignore storage errors
     }
-    return null;
+    return [];
   }
 
-  function saveStoredBatch() {
+  function saveStoredLocalBatches() {
     if (state.serverMode) return;
     try {
-      if (state.batch) {
-        localStorage.setItem(STORAGE_BATCH_KEY, JSON.stringify(state.batch));
+      if (state.localBatches && state.localBatches.length > 0) {
+        localStorage.setItem(STORAGE_QUEUE_KEY, JSON.stringify(state.localBatches));
       } else {
-        localStorage.removeItem(STORAGE_BATCH_KEY);
+        localStorage.removeItem(STORAGE_QUEUE_KEY);
       }
+      localStorage.removeItem(STORAGE_BATCH_KEY);
     } catch (_) {
       // Ignore storage errors
     }
+  }
+
+  function sortLocalBatches(list) {
+    var rank = { active: 0, queued: 1, completed: 2 };
+    return list.slice().sort(function (a, b) {
+      var ra = rank[a.status] !== undefined ? rank[a.status] : 2;
+      var rb = rank[b.status] !== undefined ? rank[b.status] : 2;
+      if (ra !== rb) return ra - rb;
+      var oa = Number(a.queueOrder || 0);
+      var ob = Number(b.queueOrder || 0);
+      if (oa !== ob) return oa - ob;
+      return Number(a.id || 0) - Number(b.id || 0);
+    });
+  }
+
+  function reconcileLocalQueue() {
+    if (state.serverMode) return;
+    var list = Array.isArray(state.localBatches) ? state.localBatches : [];
+    var actives = list.filter(function (b) { return b.status === 'active'; });
+    if (actives.length > 1) {
+      actives = sortLocalBatches(actives);
+      for (var i = 1; i < actives.length; i++) {
+        actives[i].status = 'queued';
+        actives[i].completedAt = null;
+      }
+    } else if (actives.length === 0) {
+      var queuedList = sortLocalBatches(list.filter(function (b) { return b.status === 'queued'; }));
+      if (queuedList.length > 0) {
+        queuedList[0].status = 'active';
+        queuedList[0].completedAt = null;
+      }
+    }
+
+    var sorted = sortLocalBatches(list);
+    state.localBatches = sorted;
+
+    var activeBatch = sorted.find(function (b) { return b.status === 'active'; }) || null;
+    state.batch = activeBatch;
+
+    var queuedIdx = 0;
+    state.queue = sorted.map(function (b) {
+      var counts = computeBatchCounts(b);
+      var queueRole = 'completed';
+      var waitingPosition = null;
+      if (b.status === 'active') {
+        queueRole = 'active';
+      } else if (b.status === 'queued') {
+        if (queuedIdx === 0) {
+          queueRole = 'next';
+        } else {
+          queueRole = 'waiting';
+          waitingPosition = queuedIdx;
+        }
+        queuedIdx += 1;
+      }
+      return {
+        id: b.id,
+        fileName: b.fileName,
+        sheetName: b.sheetName,
+        detectedColumns: b.detectedColumns || {},
+        loadedAt: b.loadedAt,
+        queueOrder: b.queueOrder,
+        status: b.status,
+        completedAt: b.completedAt || null,
+        queueRole: queueRole,
+        waitingPosition: waitingPosition,
+        totalCount: counts.totalCount,
+        pendingCount: counts.pendingCount,
+        sentCount: counts.sentCount,
+        errorCount: counts.errorCount
+      };
+    });
+
+    if (state.viewingBatchId !== null) {
+      var foundViewed = sorted.find(function (b) { return b.id === state.viewingBatchId; }) || null;
+      if (!foundViewed || (activeBatch && foundViewed.id === activeBatch.id)) {
+        state.viewingBatchId = null;
+        state.viewedBatch = null;
+      } else {
+        state.viewedBatch = foundViewed;
+      }
+    }
+  }
+
+  function maybeAdvanceLocalActiveBatch(batchId) {
+    if (state.serverMode) return null;
+    var activeBatch = state.localBatches.find(function (b) { return b.status === 'active'; });
+    if (!activeBatch || activeBatch.id !== batchId) return null;
+    var counts = computeBatchCounts(activeBatch);
+    if (counts.pendingCount > 0) return null;
+    var nextQueued = sortLocalBatches(
+      state.localBatches.filter(function (b) { return b.status === 'queued'; })
+    )[0];
+    if (!nextQueued) return null;
+
+    activeBatch.status = 'completed';
+    activeBatch.completedAt = new Date().toISOString();
+    nextQueued.status = 'active';
+    nextQueued.completedAt = null;
+    reconcileLocalQueue();
+    return {
+      finishedName: activeBatch.fileName,
+      nextName: nextQueued.fileName
+    };
+  }
+
+  function getDisplayedBatch() {
+    if (
+      state.viewingBatchId !== null &&
+      state.viewedBatch &&
+      (!state.batch || state.viewedBatch.id !== state.batch.id)
+    ) {
+      return state.viewedBatch;
+    }
+    if (state.batch) return state.batch;
+    if (state.viewedBatch) return state.viewedBatch;
+    return null;
+  }
+
+  function isViewingActiveBatch() {
+    var displayed = getDisplayedBatch();
+    return Boolean(state.batch && displayed && displayed.id === state.batch.id);
+  }
+
+  function getDisplayedQueueEntry() {
+    var displayed = getDisplayedBatch();
+    if (!displayed) return null;
+    return state.queue.find(function (q) { return q.id === displayed.id; }) || null;
+  }
+
+  function getQueueRoleMeta(entry) {
+    if (!entry) {
+      return { text: 'En ejecución', cls: 'queue-badge-active', itemCls: 'queue-item-active' };
+    }
+    if (entry.queueRole === 'active') {
+      if (entry.pendingCount === 0 && entry.totalCount > 0 && entry.sentCount > 0) {
+        return { text: 'Completado (en pantalla)', cls: 'queue-badge-completed', itemCls: 'queue-item-completed' };
+      }
+      return { text: 'En ejecución', cls: 'queue-badge-active', itemCls: 'queue-item-active' };
+    }
+    if (entry.queueRole === 'next') {
+      return { text: 'Siguiente', cls: 'queue-badge-next', itemCls: 'queue-item-next' };
+    }
+    if (entry.queueRole === 'waiting') {
+      return { text: 'En cola de espera', cls: 'queue-badge-waiting', itemCls: 'queue-item-waiting' };
+    }
+    return { text: 'Completado', cls: 'queue-badge-completed', itemCls: 'queue-item-completed' };
   }
 
   function showToast(message) {
@@ -310,7 +515,7 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       el.toast.classList.add('hidden');
-    }, 2800);
+    }, 3200);
   }
 
   function showAlert(message) {
@@ -400,6 +605,34 @@
     }
   }
 
+  function syncViewedBatchAfterQueueUpdate() {
+    if (state.viewingBatchId === null) return;
+    if (state.batch && state.viewingBatchId === state.batch.id) {
+      state.viewingBatchId = null;
+      state.viewedBatch = null;
+      return;
+    }
+    var stillExists = state.queue.some(function (q) { return q.id === state.viewingBatchId; });
+    if (!stillExists) {
+      state.viewingBatchId = null;
+      state.viewedBatch = null;
+      return;
+    }
+    if (state.serverMode) {
+      var targetId = state.viewingBatchId;
+      apiFetch('/api/batches/' + encodeURIComponent(targetId), { method: 'GET' })
+        .then(function (resp) {
+          if (state.viewingBatchId === targetId && resp && resp.batch) {
+            state.viewedBatch = resp.batch;
+            renderAll();
+          }
+        })
+        .catch(function () {
+          // Ignore background preview refresh error
+        });
+    }
+  }
+
   function applyServerFullState(data) {
     if (!data) return;
     if (typeof data.revision === 'number') {
@@ -411,10 +644,12 @@
       state.variants = Templates.DEFAULT_VARIANTS.slice();
     }
     state.batch = data.batch || null;
+    state.queue = Array.isArray(data.queue) ? data.queue : [];
     state.activity = Array.isArray(data.activity) ? data.activity : [];
     if (typeof data.clients === 'number') {
       setLiveBadgeState(true, data.clients);
     }
+    syncViewedBatchAfterQueueUpdate();
     renderAll();
   }
 
@@ -468,15 +703,30 @@
         state.revision = payload.revision;
       }
 
+      if (Array.isArray(payload.queue)) {
+        state.queue = payload.queue;
+      }
+
       var updated = payload.item;
+      var updatedLocally = false;
       if (updated && state.batch && Array.isArray(state.batch.items)) {
         var idx = state.batch.items.findIndex(function (x) { return x.id === updated.id; });
         if (idx !== -1) {
           state.batch.items[idx] = updated;
-        } else {
-          fetchServerState();
-          return;
+          updatedLocally = true;
         }
+      }
+      if (updated && state.viewedBatch && Array.isArray(state.viewedBatch.items)) {
+        var vIdx = state.viewedBatch.items.findIndex(function (x) { return x.id === updated.id; });
+        if (vIdx !== -1) {
+          state.viewedBatch.items[vIdx] = updated;
+          updatedLocally = true;
+        }
+      }
+
+      if (updated && !updatedLocally && (!state.batch || updated.batchId === state.batch.id)) {
+        fetchServerState();
+        return;
       }
 
       if (payload.activityEntry) {
@@ -513,15 +763,16 @@
     };
   }
 
-  function buildContactItem(rawContact, index, prevVariantIndex) {
+  function buildContactItem(rawContact, index, prevVariantIndex, batchUid) {
     var phoneInfo = Phone.normalizeArgentinaPhone(rawContact.telefonoRaw);
     var variantIndex = Templates.pickRandomIndex(state.variants.length, prevVariantIndex);
     var template = state.variants[variantIndex] || '';
     var message = Templates.renderMessage(template, rawContact);
     var waUrl = phoneInfo.valid ? Templates.buildWaMeUrl(phoneInfo.normalized, message) : '';
+    var uid = batchUid || (Date.now() + '_' + Math.floor(Math.random() * 100000));
 
     return {
-      id: 'c_' + index + '_' + Date.now() + '_' + Math.floor(Math.random() * 10000),
+      id: 'c_' + uid + '_' + index,
       excelRow: rawContact.excelRow,
       nombre: rawContact.nombre,
       apellido: rawContact.apellido,
@@ -538,78 +789,447 @@
     };
   }
 
-  function handleFile(file) {
-    if (!file) return;
+  function readFileAsArrayBuffer(file) {
+    return new Promise(function (resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function (evt) {
+        resolve(evt.target.result);
+      };
+      reader.onerror = function () {
+        reject(new Error('Ocurrió un error al leer "' + (file && file.name ? file.name : 'archivo') + '".'));
+      };
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  function enqueueBatchLocally(newBatch) {
+    var nextId = 1;
+    var maxOrder = 0;
+    for (var i = 0; i < state.localBatches.length; i++) {
+      var b = state.localBatches[i];
+      if (Number(b.id) >= nextId) nextId = Number(b.id) + 1;
+      if (Number(b.queueOrder) > maxOrder) maxOrder = Number(b.queueOrder);
+    }
+
+    var incomingCounts = computeBatchCounts(newBatch);
+    var activeBatch = state.localBatches.find(function (b) { return b.status === 'active'; }) || null;
+    var initialStatus = 'queued';
+    if (!activeBatch) {
+      initialStatus = 'active';
+    } else {
+      var activeCounts = computeBatchCounts(activeBatch);
+      if (activeCounts.pendingCount === 0 && incomingCounts.pendingCount > 0) {
+        activeBatch.status = 'completed';
+        activeBatch.completedAt = new Date().toISOString();
+        initialStatus = 'active';
+      }
+    }
+
+    var stored = Object.assign({}, newBatch, {
+      id: nextId,
+      queueOrder: maxOrder + 1,
+      status: initialStatus,
+      completedAt: null
+    });
+    state.localBatches.push(stored);
+    reconcileLocalQueue();
+    saveStoredLocalBatches();
+    return stored;
+  }
+
+  function handleFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []).filter(Boolean);
+    if (files.length === 0) return;
+    if (state.uploadingQueue) {
+      showToast('Esperá a que termine la carga actual de archivos Excel.');
+      return;
+    }
+
+    state.uploadingQueue = true;
     showAlert('');
 
-    var reader = new FileReader();
-    reader.onload = function (evt) {
-      try {
-        var result = Excel.parseWorkbook(evt.target.result, file.name);
-        if (result.contacts.length === 0) {
-          showAlert('El archivo se leyó correctamente pero no contiene filas de contactos.');
-          return;
+    var addedCount = 0;
+    var totalContacts = 0;
+    var firstAddedName = '';
+    var firstAddedRole = '';
+    var errors = [];
+
+    var chain = Promise.resolve();
+    files.forEach(function (file, fileIdx) {
+      chain = chain.then(function () {
+        return readFileAsArrayBuffer(file)
+          .then(function (buffer) {
+            var result = Excel.parseWorkbook(buffer, file.name);
+            if (result.contacts.length === 0) {
+              throw new Error('No contiene filas de contactos.');
+            }
+
+            var batchUid = Date.now() + '_' + fileIdx + '_' + Math.floor(Math.random() * 100000);
+            var prevVariant = -1;
+            var items = result.contacts.map(function (contact, idx) {
+              var item = buildContactItem(contact, idx, prevVariant, batchUid);
+              prevVariant = item.variantIndex;
+              return item;
+            });
+
+            var newBatch = {
+              fileName: result.fileName,
+              sheetName: result.sheetName,
+              detectedColumns: result.detectedColumns,
+              loadedAt: new Date().toISOString(),
+              items: items
+            };
+
+            if (state.serverMode) {
+              return apiFetch('/api/batch', {
+                method: 'POST',
+                body: newBatch
+              }).then(function (resp) {
+                if (typeof resp.revision === 'number') state.revision = resp.revision;
+                state.batch = resp.batch || null;
+                if (Array.isArray(resp.queue)) state.queue = resp.queue;
+                if (resp.activityEntry) prependActivity(resp.activityEntry);
+                addedCount += 1;
+                totalContacts += items.length;
+                if (!firstAddedName) {
+                  firstAddedName = result.fileName;
+                  firstAddedRole = resp.addedBatch ? resp.addedBatch.queueRole : '';
+                }
+              });
+            }
+
+            var addedLocal = enqueueBatchLocally(newBatch);
+            addedCount += 1;
+            totalContacts += items.length;
+            if (!firstAddedName) {
+              firstAddedName = result.fileName;
+              firstAddedRole = addedLocal.status === 'active' ? 'active' : 'queued';
+            }
+          })
+          .catch(function (err) {
+            if (err && err.message === 'SESSION_EXPIRED') {
+              throw err;
+            }
+            var msg = err && err.message ? err.message : 'No se pudo leer el archivo.';
+            errors.push(file.name + ': ' + msg);
+          });
+      });
+    });
+
+    chain
+      .catch(function () {
+        // SESSION_EXPIRED already redirected
+      })
+      .finally(function () {
+        state.uploadingQueue = false;
+        el.fileInput.value = '';
+
+        if (addedCount > 0) {
+          if (!state.viewingBatchId) {
+            state.filter = 'all';
+            state.search = '';
+            if (el.searchInput) el.searchInput.value = '';
+          }
+          renderAll();
+
+          if (addedCount === 1) {
+            var suffix = firstAddedRole === 'active'
+              ? ' en ejecución'
+              : ' a la cola de espera';
+            showToast('Se agregó "' + firstAddedName + '"' + suffix + ' (' + totalContacts + ' contactos).');
+          } else {
+            showToast('Se sumaron ' + addedCount + ' archivos Excel a la cola (' + totalContacts + ' contactos en total).');
+          }
         }
 
-        var prevVariant = -1;
-        var items = result.contacts.map(function (contact, idx) {
-          var item = buildContactItem(contact, idx, prevVariant);
-          prevVariant = item.variantIndex;
-          return item;
+        if (errors.length > 0) {
+          showAlert('Algunos archivos no se pudieron cargar: ' + errors.join(' | '));
+        }
+      });
+  }
+
+  function viewBatchById(batchId) {
+    if (state.batch && batchId === state.batch.id) {
+      state.viewingBatchId = null;
+      state.viewedBatch = null;
+      state.filter = 'all';
+      state.search = '';
+      if (el.searchInput) el.searchInput.value = '';
+      renderAll();
+      return;
+    }
+
+    if (state.serverMode) {
+      apiFetch('/api/batches/' + encodeURIComponent(batchId), { method: 'GET' })
+        .then(function (resp) {
+          if (!resp || !resp.batch) return;
+          state.viewingBatchId = batchId;
+          state.viewedBatch = resp.batch;
+          state.filter = 'all';
+          state.search = '';
+          if (el.searchInput) el.searchInput.value = '';
+          renderAll();
+        })
+        .catch(function (err) {
+          if (err && err.message !== 'SESSION_EXPIRED') {
+            showToast('No se pudo cargar el lote: ' + err.message);
+          }
         });
+      return;
+    }
 
-        var newBatch = {
-          fileName: result.fileName,
-          sheetName: result.sheetName,
-          detectedColumns: result.detectedColumns,
-          loadedAt: new Date().toISOString(),
-          items: items
-        };
+    var localFound = state.localBatches.find(function (b) { return b.id === batchId; });
+    if (!localFound) return;
+    state.viewingBatchId = batchId;
+    state.viewedBatch = localFound;
+    state.filter = 'all';
+    state.search = '';
+    if (el.searchInput) el.searchInput.value = '';
+    renderAll();
+  }
 
+  function activateBatchById(batchId) {
+    if (state.serverMode) {
+      apiFetch('/api/batches/' + encodeURIComponent(batchId) + '/activate', {
+        method: 'POST',
+        body: {}
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        state.batch = resp.batch || null;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
+        state.viewingBatchId = null;
+        state.viewedBatch = null;
+        state.adbLastRound = [];
         state.filter = 'all';
         state.search = '';
-        state.adbLastRound = [];
-        el.searchInput.value = '';
-
-        if (state.serverMode) {
-          apiFetch('/api/batch', {
-            method: 'POST',
-            body: newBatch
-          }).then(function (resp) {
-            if (typeof resp.revision === 'number') state.revision = resp.revision;
-            state.batch = resp.batch;
-            if (resp.activityEntry) prependActivity(resp.activityEntry);
-            renderAll();
-            showToast('Se cargaron ' + items.length + ' contactos (sincronizado con todas las PCs).');
-          }).catch(function (err) {
-            if (err && err.message !== 'SESSION_EXPIRED') {
-              showAlert('No se pudo guardar la lista en el servidor: ' + err.message);
-            }
-          });
-        } else {
-          state.batch = newBatch;
-          saveStoredBatch();
-          renderAll();
-          showToast('Se cargaron ' + items.length + ' contactos desde ' + result.fileName);
+        if (el.searchInput) el.searchInput.value = '';
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        renderAll();
+        if (state.batch) {
+          showToast('Ahora en ejecución: "' + state.batch.fileName + '"');
         }
-      } catch (err) {
-        showAlert(err && err.message ? err.message : 'No se pudo leer el archivo Excel.');
-      } finally {
-        el.fileInput.value = '';
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('No se pudo activar el lote: ' + err.message);
+        }
+      });
+      return;
+    }
+
+    var target = state.localBatches.find(function (b) { return b.id === batchId; });
+    if (!target || target.status === 'active') return;
+    var targetCounts = computeBatchCounts(target);
+    if (target.status === 'completed' && targetCounts.pendingCount === 0) {
+      showToast('El lote ya está completado.');
+      return;
+    }
+
+    var queuedOrders = state.localBatches
+      .filter(function (b) { return b.status === 'queued'; })
+      .map(function (b) { return Number(b.queueOrder || 0); });
+    var minOrder = queuedOrders.length > 0 ? Math.min.apply(null, queuedOrders) : Number(target.queueOrder || 1);
+
+    var currentActive = state.localBatches.find(function (b) { return b.status === 'active'; });
+    if (currentActive && currentActive.id !== target.id) {
+      var activeCounts = computeBatchCounts(currentActive);
+      if (activeCounts.pendingCount === 0) {
+        currentActive.status = 'completed';
+        currentActive.completedAt = new Date().toISOString();
+      } else {
+        currentActive.status = 'queued';
+        currentActive.completedAt = null;
+        currentActive.queueOrder = minOrder - 1;
       }
-    };
+    }
 
-    reader.onerror = function () {
-      showAlert('Ocurrió un error al leer el archivo seleccionado.');
-      el.fileInput.value = '';
-    };
+    target.status = 'active';
+    target.completedAt = null;
+    target.queueOrder = minOrder - 2;
+    state.viewingBatchId = null;
+    state.viewedBatch = null;
+    state.adbLastRound = [];
+    reconcileLocalQueue();
+    saveStoredLocalBatches();
+    renderAll();
+    showToast('Ahora en ejecución: "' + target.fileName + '"');
+  }
 
-    reader.readAsArrayBuffer(file);
+  function moveBatchById(batchId, direction) {
+    if (state.serverMode) {
+      apiFetch('/api/batches/' + encodeURIComponent(batchId) + '/move', {
+        method: 'POST',
+        body: { direction: direction }
+      }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (resp.batch !== undefined) state.batch = resp.batch;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        renderAll();
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('No se pudo reordenar el lote: ' + err.message);
+        }
+      });
+      return;
+    }
+
+    var queued = sortLocalBatches(
+      state.localBatches.filter(function (b) { return b.status === 'queued'; })
+    );
+    var idx = queued.findIndex(function (b) { return b.id === batchId; });
+    if (idx === -1) return;
+    var swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapIdx < 0 || swapIdx >= queued.length) return;
+
+    var tmp = queued[idx];
+    queued[idx] = queued[swapIdx];
+    queued[swapIdx] = tmp;
+
+    for (var i = 0; i < queued.length; i++) {
+      queued[i].queueOrder = 100 + i * 10;
+    }
+    reconcileLocalQueue();
+    saveStoredLocalBatches();
+    renderAll();
+  }
+
+  function deleteBatchById(batchId) {
+    var entry = state.queue.find(function (q) { return q.id === batchId; });
+    var name = entry ? entry.fileName : 'este lote';
+    var promptMsg = entry && entry.queueRole === 'active' && entry.sentCount > 0 && entry.pendingCount > 0
+      ? ('¿Eliminar el lote en ejecución "' + name + '" (' + entry.sentCount + ' enviados, ' + entry.pendingCount + ' pendientes)? El siguiente lote en cola pasará a ejecutarse.')
+      : ('¿Eliminar "' + name + '" de la cola?');
+
+    if (!window.confirm(promptMsg)) {
+      return;
+    }
+
+    if (state.serverMode) {
+      apiFetch('/api/batches/' + encodeURIComponent(batchId), {
+        method: 'DELETE'
+      }).then(function (resp) {
+        var prevActiveId = state.batch ? state.batch.id : null;
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        state.batch = resp.batch || null;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
+        if (state.viewingBatchId === batchId || (state.batch && state.viewingBatchId === state.batch.id)) {
+          state.viewingBatchId = null;
+          state.viewedBatch = null;
+        }
+        if ((state.batch ? state.batch.id : null) !== prevActiveId) {
+          state.adbLastRound = [];
+        }
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        showAlert('');
+        renderAll();
+        if (resp.promotedBatch) {
+          showToast('Eliminado "' + name + '" · En ejecución: "' + resp.promotedBatch.fileName + '"');
+        } else {
+          showToast('Se eliminó "' + name + '" de la cola.');
+        }
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al eliminar el lote: ' + err.message);
+        }
+      });
+      return;
+    }
+
+    var wasActive = Boolean(state.batch && state.batch.id === batchId);
+    state.localBatches = state.localBatches.filter(function (b) { return b.id !== batchId; });
+    if (state.viewingBatchId === batchId) {
+      state.viewingBatchId = null;
+      state.viewedBatch = null;
+    }
+    reconcileLocalQueue();
+    if (wasActive) {
+      state.adbLastRound = [];
+    }
+    saveStoredLocalBatches();
+    showAlert('');
+    renderAll();
+    if (wasActive && state.batch) {
+      showToast('Eliminado "' + name + '" · En ejecución: "' + state.batch.fileName + '"');
+    } else {
+      showToast('Se eliminó "' + name + '" de la cola.');
+    }
+  }
+
+  function clearCompletedBatches() {
+    if (state.serverMode) {
+      apiFetch('/api/batches/completed', { method: 'DELETE' })
+        .then(function (resp) {
+          if (typeof resp.revision === 'number') state.revision = resp.revision;
+          state.batch = resp.batch || null;
+          if (Array.isArray(resp.queue)) state.queue = resp.queue;
+          syncViewedBatchAfterQueueUpdate();
+          if (resp.activityEntry) prependActivity(resp.activityEntry);
+          renderAll();
+          if (resp.deletedCount > 0) {
+            showToast('Se limpiaron ' + resp.deletedCount + (resp.deletedCount === 1 ? ' lote completado.' : ' lotes completados.'));
+          }
+        })
+        .catch(function (err) {
+          if (err && err.message !== 'SESSION_EXPIRED') {
+            showToast('Error al limpiar completados: ' + err.message);
+          }
+        });
+      return;
+    }
+
+    var before = state.localBatches.length;
+    state.localBatches = state.localBatches.filter(function (b) { return b.status !== 'completed'; });
+    var removed = before - state.localBatches.length;
+    reconcileLocalQueue();
+    saveStoredLocalBatches();
+    renderAll();
+    if (removed > 0) {
+      showToast('Se limpiaron ' + removed + (removed === 1 ? ' lote completado.' : ' lotes completados.'));
+    }
+  }
+
+  function clearEntireQueue() {
+    if (state.queue.length === 0 && !state.batch) return;
+    if (!window.confirm('¿Vaciar toda la cola y eliminar los ' + state.queue.length + ' archivos Excel cargados?')) {
+      return;
+    }
+
+    if (state.serverMode) {
+      apiFetch('/api/batch', { method: 'DELETE' }).then(function (resp) {
+        if (typeof resp.revision === 'number') state.revision = resp.revision;
+        state.batch = null;
+        state.queue = [];
+        state.viewingBatchId = null;
+        state.viewedBatch = null;
+        state.adbLastRound = [];
+        if (resp.activityEntry) prependActivity(resp.activityEntry);
+        showAlert('');
+        renderAll();
+        showToast('Cola vaciada en todas las PCs.');
+      }).catch(function (err) {
+        if (err && err.message !== 'SESSION_EXPIRED') {
+          showToast('Error al vaciar la cola: ' + err.message);
+        }
+      });
+      return;
+    }
+
+    state.localBatches = [];
+    state.batch = null;
+    state.queue = [];
+    state.viewingBatchId = null;
+    state.viewedBatch = null;
+    state.adbLastRound = [];
+    saveStoredLocalBatches();
+    showAlert('');
+    renderAll();
+    showToast('Cola vaciada.');
   }
 
   function rerollItemVariant(itemId) {
-    if (!state.batch) return;
-    var item = state.batch.items.find(function (x) { return x.id === itemId; });
+    var displayed = getDisplayedBatch();
+    if (!displayed) return;
+    var item = displayed.items.find(function (x) { return x.id === itemId; });
     if (!item) return;
 
     var nextIdx = Templates.pickRandomIndex(state.variants.length, item.variantIndex);
@@ -626,9 +1246,10 @@
         }
       }).then(function (resp) {
         if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
         if (resp.item) {
-          var pos = state.batch.items.findIndex(function (x) { return x.id === resp.item.id; });
-          if (pos !== -1) state.batch.items[pos] = resp.item;
+          var pos = displayed.items.findIndex(function (x) { return x.id === resp.item.id; });
+          if (pos !== -1) displayed.items[pos] = resp.item;
         }
         if (resp.activityEntry) prependActivity(resp.activityEntry);
         renderAll();
@@ -643,16 +1264,17 @@
     item.variantIndex = nextIdx;
     item.message = nextMessage;
     item.waUrl = nextWaUrl;
-    saveStoredBatch();
+    saveStoredLocalBatches();
     renderAll();
   }
 
   function rerollAllPending() {
-    if (!state.batch) return;
+    var displayed = getDisplayedBatch();
+    if (!displayed) return;
     var prev = -1;
     var updates = [];
 
-    state.batch.items.forEach(function (item) {
+    displayed.items.forEach(function (item) {
       if (item.status === 'pending') {
         var nextIdx = Templates.pickRandomIndex(state.variants.length, prev);
         prev = nextIdx;
@@ -683,7 +1305,18 @@
         body: { updates: updates }
       }).then(function (resp) {
         if (typeof resp.revision === 'number') state.revision = resp.revision;
-        if (resp.batch) state.batch = resp.batch;
+        if (resp.batch !== undefined) state.batch = resp.batch;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
+        if (!isViewingActiveBatch()) {
+          updates.forEach(function (u) {
+            var it = displayed.items.find(function (x) { return x.id === u.id; });
+            if (it) {
+              it.variantIndex = u.variantIndex;
+              it.message = u.message;
+              it.waUrl = u.waUrl;
+            }
+          });
+        }
         if (resp.activityEntry) prependActivity(resp.activityEntry);
         renderAll();
         showToast('Se re-sortearon las variantes de ' + (resp.count || updates.length) + ' pendientes.');
@@ -695,7 +1328,7 @@
       return;
     }
 
-    saveStoredBatch();
+    saveStoredLocalBatches();
     renderAll();
     showToast('Se re-sortearon las variantes de ' + updates.length + ' pendientes.');
   }
@@ -707,12 +1340,29 @@
       body: { status: nextStatus }
     }).then(function (resp) {
       if (typeof resp.revision === 'number') state.revision = resp.revision;
-      if (resp.item && state.batch) {
-        var pos = state.batch.items.findIndex(function (x) { return x.id === resp.item.id; });
-        if (pos !== -1) state.batch.items[pos] = resp.item;
+      if (Array.isArray(resp.queue)) state.queue = resp.queue;
+      if (resp.item) {
+        if (state.batch && Array.isArray(state.batch.items)) {
+          var pos = state.batch.items.findIndex(function (x) { return x.id === resp.item.id; });
+          if (pos !== -1) state.batch.items[pos] = resp.item;
+        }
+        if (state.viewedBatch && Array.isArray(state.viewedBatch.items)) {
+          var vPos = state.viewedBatch.items.findIndex(function (x) { return x.id === resp.item.id; });
+          if (vPos !== -1) state.viewedBatch.items[vPos] = resp.item;
+        }
+      }
+      if ((resp.batchAdvanced || resp.queueChanged) && resp.batch !== undefined) {
+        state.batch = resp.batch;
+        if (resp.batchAdvanced) {
+          state.adbLastRound = [];
+        }
+        syncViewedBatchAfterQueueUpdate();
       }
       if (resp.activityEntry) prependActivity(resp.activityEntry);
       renderAll();
+      if (resp.batchAdvanced && state.batch) {
+        showToast('Lote completado · Ahora en ejecución: "' + state.batch.fileName + '"');
+      }
     }).catch(function (err) {
       if (err && err.message !== 'SESSION_EXPIRED') {
         showToast('Error al actualizar estado: ' + err.message);
@@ -735,13 +1385,28 @@
       return;
     }
 
-    saveStoredBatch();
+    var adv = maybeAdvanceLocalActiveBatch(state.batch.id);
+    if (!adv) {
+      reconcileLocalQueue();
+    } else {
+      state.adbLastRound = [];
+    }
+    saveStoredLocalBatches();
     renderAll();
+    if (adv) {
+      showToast('Lote "' + adv.finishedName + '" completado · Ahora en ejecución: "' + adv.nextName + '"');
+    }
   }
 
   function toggleItemStatus(itemId) {
-    if (!state.batch) return;
-    var item = state.batch.items.find(function (x) { return x.id === itemId; });
+    var displayed = getDisplayedBatch();
+    if (!displayed) return;
+    var entry = getDisplayedQueueEntry();
+    if (entry && entry.status === 'queued') {
+      showToast('Este lote está en cola de espera. Activalo para modificar envíos.');
+      return;
+    }
+    var item = displayed.items.find(function (x) { return x.id === itemId; });
     if (!item || !item.phoneValid) return;
 
     var nextStatus = item.status === 'sent' ? 'pending' : 'sent';
@@ -754,11 +1419,36 @@
     if (nextStatus === 'pending') {
       item.status = 'pending';
       item.sentAt = null;
+      if (displayed.status === 'completed') {
+        var activeNow = state.localBatches.find(function (b) { return b.status === 'active'; });
+        if (!activeNow) {
+          displayed.status = 'active';
+          displayed.completedAt = null;
+        } else {
+          var activeCounts = computeBatchCounts(activeNow);
+          if (activeCounts.sentCount === 0 && Number(displayed.queueOrder) < Number(activeNow.queueOrder)) {
+            activeNow.status = 'queued';
+            displayed.status = 'active';
+            displayed.completedAt = null;
+          } else {
+            displayed.status = 'queued';
+            displayed.completedAt = null;
+          }
+        }
+      }
+      reconcileLocalQueue();
     } else {
       item.status = 'sent';
       item.sentAt = new Date().toISOString();
+      var adv = maybeAdvanceLocalActiveBatch(displayed.id);
+      if (!adv) {
+        reconcileLocalQueue();
+      } else {
+        state.adbLastRound = [];
+        showToast('Lote "' + adv.finishedName + '" completado · Ahora en ejecución: "' + adv.nextName + '"');
+      }
     }
-    saveStoredBatch();
+    saveStoredLocalBatches();
     renderAll();
   }
 
@@ -1100,25 +1790,30 @@
       });
   }
 
-  function claimMultiplePendingOnServer(count) {
+  function claimMultiplePendingOnServer(count, targetBatchId) {
     var claimed = [];
+    var advancedBatch = null;
     var chain = Promise.resolve();
 
     function claimOne() {
       return apiFetch('/api/items/claim-next', {
         method: 'POST',
-        body: {}
+        body: targetBatchId ? { batchId: targetBatchId } : {}
       }).then(function (resp) {
         if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
         if (!resp.item) return false;
         var item = resp.item;
         if (state.batch && Array.isArray(state.batch.items)) {
           var pos = state.batch.items.findIndex(function (x) { return x.id === item.id; });
           if (pos !== -1) state.batch.items[pos] = item;
         }
+        if (resp.batchAdvanced && resp.batch) {
+          advancedBatch = resp.batch;
+        }
         if (resp.activityEntry) prependActivity(resp.activityEntry);
         claimed.push(item);
-        return true;
+        return !resp.batchAdvanced;
       });
     }
 
@@ -1126,22 +1821,26 @@
     for (var i = 0; i < count; i++) {
       chain = chain.then(function () {
         if (exhausted) return;
-        return claimOne().then(function (gotOne) {
-          if (!gotOne) exhausted = true;
+        return claimOne().then(function (canContinue) {
+          if (!canContinue) exhausted = true;
         });
       });
     }
 
     return chain.then(function () {
-      return claimed;
+      return {
+        claimed: claimed,
+        advancedBatch: advancedBatch
+      };
     });
   }
 
   function openRoundViaAdb() {
-    if (!state.batch || state.openMode !== 'adb' || state.adbBusy || state.adbRoundBusy || claimingNext) {
+    if (!state.batch || !isViewingActiveBatch() || state.openMode !== 'adb' || state.adbBusy || state.adbRoundBusy || claimingNext) {
       return;
     }
 
+    var activeBatchId = state.batch.id;
     var localPending = state.batch.items.filter(function (item) {
       return item.status === 'pending' && item.phoneValid && item.phoneNormalized;
     });
@@ -1189,11 +1888,13 @@
 
       var targetCount = Math.min(authorized.length, freshPending.length);
       var preparePromise = state.serverMode
-        ? claimMultiplePendingOnServer(targetCount)
-        : Promise.resolve(freshPending.slice(0, targetCount));
+        ? claimMultiplePendingOnServer(targetCount, activeBatchId)
+        : Promise.resolve({ claimed: freshPending.slice(0, targetCount), advancedBatch: null });
 
-      return preparePromise.then(function (roundItems) {
-        if (!roundItems || roundItems.length === 0) {
+      return preparePromise.then(function (claimResult) {
+        var roundItems = claimResult && Array.isArray(claimResult.claimed) ? claimResult.claimed : [];
+        var serverAdvancedBatch = claimResult ? claimResult.advancedBatch : null;
+        if (roundItems.length === 0) {
           showToast('No quedan contactos pendientes válidos.');
           unlockRound();
           return;
@@ -1293,8 +1994,11 @@
               }
             });
 
+            var localAdv = null;
             if (!state.serverMode) {
-              saveStoredBatch();
+              localAdv = maybeAdvanceLocalActiveBatch(activeBatchId);
+              if (!localAdv) reconcileLocalQueue();
+              saveStoredLocalBatches();
             }
 
             state.adbLastRound = summaryEntries;
@@ -1307,17 +2011,27 @@
               advanceAdbAlternatePackage(targetPkg);
             }
 
+            if (state.serverMode && failedCount === 0 && serverAdvancedBatch) {
+              state.batch = serverAdvancedBatch;
+            }
+
             return revertClaimedItemsOnServer(failedIds).finally(function () {
               unlockRound();
-              if (firstOpenedId) {
+              if (firstOpenedId && !serverAdvancedBatch && !localAdv) {
                 highlightRow(firstOpenedId);
               }
               var pkgTag = formatAdbPackageShort(targetPkg);
+              var nextName = (failedCount === 0 && serverAdvancedBatch && serverAdvancedBatch.fileName)
+                || (localAdv && localAdv.nextName)
+                || '';
               if (openedCount > 0 && failedCount === 0) {
                 var rangeText = okLabels.length > 1
                   ? (okLabels[0] + ' a ' + okLabels[okLabels.length - 1])
                   : okLabels[0];
-                showToast('Ronda ' + pkgTag + ' lista: ' + openedCount + '/' + roundItems.length + ' (' + rangeText + '). Presioná Enter en cada ventana.');
+                var baseMsg = 'Ronda ' + pkgTag + ' lista: ' + openedCount + '/' + roundItems.length + ' (' + rangeText + ').';
+                showToast(nextName
+                  ? (baseMsg + ' Lote completado · En ejecución: "' + nextName + '"')
+                  : (baseMsg + ' Presioná Enter en cada ventana.'));
               } else if (openedCount > 0) {
                 showAlert('Ronda ' + pkgTag + ' parcial: se abrieron ' + openedCount + ' de ' + roundItems.length + ' celulares. Los ' + failedCount + ' con error volvieron a Pendiente.');
                 showToast('Ronda parcial: ' + openedCount + ' OK, ' + failedCount + ' con error.');
@@ -1388,7 +2102,8 @@
   }
 
   function openNextPending() {
-    if (!state.batch || claimingNext || state.adbBusy || state.adbRoundBusy) return;
+    if (!state.batch || !isViewingActiveBatch() || claimingNext || state.adbBusy || state.adbRoundBusy) return;
+    var activeBatchId = state.batch.id;
     var localNext = state.batch.items.find(function (item) {
       return item.status === 'pending' && item.phoneValid && item.phoneNormalized;
     });
@@ -1410,9 +2125,10 @@
 
       apiFetch('/api/items/claim-next', {
         method: 'POST',
-        body: { preferredId: localNext.id }
+        body: { preferredId: localNext.id, batchId: activeBatchId }
       }).then(function (resp) {
         if (typeof resp.revision === 'number') state.revision = resp.revision;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
         if (!resp.item) {
           fetchServerState();
           showToast('No quedan contactos pendientes válidos.');
@@ -1422,19 +2138,29 @@
         var claimed = resp.item;
         var pos = state.batch.items.findIndex(function (x) { return x.id === claimed.id; });
         if (pos !== -1) state.batch.items[pos] = claimed;
+        if (resp.batchAdvanced && resp.batch) {
+          state.batch = resp.batch;
+          state.adbLastRound = [];
+        }
         if (resp.activityEntry) prependActivity(resp.activityEntry);
 
         if (state.openMode === 'adb') {
-          openWhatsAppViaAdb(claimed, true, true);
+          openWhatsAppViaAdb(claimed, !resp.batchAdvanced, true);
           return;
         }
 
         openWhatsAppForItem(claimed);
         renderAll();
-        highlightRow(claimed.id);
+        if (!resp.batchAdvanced) {
+          highlightRow(claimed.id);
+        }
 
         var fullName = (claimed.nombre + ' ' + claimed.apellido).trim() || claimed.phoneNormalized;
-        showToast('WhatsApp preparado para ' + fullName);
+        if (resp.batchAdvanced && state.batch) {
+          showToast('WhatsApp preparado para ' + fullName + ' · Lote completado, en ejecución: "' + state.batch.fileName + '"');
+        } else {
+          showToast('WhatsApp preparado para ' + fullName);
+        }
       }).catch(function (err) {
         if (err && err.message !== 'SESSION_EXPIRED') {
           showToast('Error al tomar el siguiente contacto: ' + err.message);
@@ -1450,12 +2176,24 @@
     openWhatsAppForItem(localNext);
     localNext.status = 'sent';
     localNext.sentAt = new Date().toISOString();
-    saveStoredBatch();
+    var adv = maybeAdvanceLocalActiveBatch(activeBatchId);
+    if (!adv) {
+      reconcileLocalQueue();
+    } else {
+      state.adbLastRound = [];
+    }
+    saveStoredLocalBatches();
     renderAll();
-    highlightRow(localNext.id);
+    if (!adv) {
+      highlightRow(localNext.id);
+    }
 
     var fullName = (localNext.nombre + ' ' + localNext.apellido).trim() || localNext.phoneNormalized;
-    showToast('WhatsApp preparado para ' + fullName);
+    if (adv) {
+      showToast('WhatsApp preparado para ' + fullName + ' · Lote completado, en ejecución: "' + adv.nextName + '"');
+    } else {
+      showToast('WhatsApp preparado para ' + fullName);
+    }
   }
 
   function copyText(text, label) {
@@ -1488,10 +2226,11 @@
   }
 
   function getFilteredItems() {
-    if (!state.batch) return [];
+    var displayed = getDisplayedBatch();
+    if (!displayed) return [];
     var query = state.search.trim().toLowerCase();
 
-    return state.batch.items.filter(function (item) {
+    return displayed.items.filter(function (item) {
       if (state.filter !== 'all' && item.status !== state.filter) {
         return false;
       }
@@ -1509,8 +2248,248 @@
     });
   }
 
+  function renderQueue() {
+    if (!el.queueSection) return;
+    var queue = Array.isArray(state.queue) ? state.queue : [];
+    if (queue.length === 0) {
+      el.queueSection.classList.add('hidden');
+      return;
+    }
+
+    el.queueSection.classList.remove('hidden');
+
+    var activeEntry = queue.find(function (q) { return q.queueRole === 'active'; }) || null;
+    var nextEntry = queue.find(function (q) { return q.queueRole === 'next'; }) || null;
+    var waitingEntries = queue.filter(function (q) { return q.queueRole === 'waiting'; });
+    var queuedEntries = queue.filter(function (q) { return q.status === 'queued'; });
+    var completedEntries = queue.filter(function (q) { return q.status === 'completed'; });
+
+    if (el.queueCountBadge) {
+      el.queueCountBadge.textContent = queue.length + (queue.length === 1 ? ' lote' : ' lotes');
+    }
+
+    if (el.btnClearCompleted) {
+      el.btnClearCompleted.classList.toggle('hidden', completedEntries.length === 0);
+    }
+    if (el.btnClearQueue) {
+      el.btnClearQueue.classList.toggle('hidden', queue.length <= 1);
+    }
+
+    if (el.queueRunningLabel) {
+      if (activeEntry) {
+        if (activeEntry.pendingCount === 0 && activeEntry.sentCount > 0) {
+          el.queueRunningLabel.textContent = activeEntry.fileName + ' (100% completado)';
+        } else {
+          el.queueRunningLabel.textContent = activeEntry.fileName + ' (' + activeEntry.pendingCount + ' pend.)';
+        }
+        el.queueRunningLabel.title = activeEntry.fileName;
+      } else {
+        el.queueRunningLabel.textContent = 'Ninguno en ejecución';
+        el.queueRunningLabel.title = '';
+      }
+    }
+
+    if (el.queueNextLabel) {
+      if (nextEntry) {
+        el.queueNextLabel.textContent = nextEntry.fileName + ' (' + nextEntry.pendingCount + ' pend.)';
+        el.queueNextLabel.title = nextEntry.fileName;
+      } else {
+        el.queueNextLabel.textContent = 'Sin siguiente en cola';
+        el.queueNextLabel.title = '';
+      }
+    }
+
+    if (el.queueWaitingLabel) {
+      if (waitingEntries.length > 0) {
+        var waitingPending = waitingEntries.reduce(function (acc, item) {
+          return acc + Number(item.pendingCount || 0);
+        }, 0);
+        el.queueWaitingLabel.textContent =
+          waitingEntries.length +
+          (waitingEntries.length === 1 ? ' archivo más' : ' archivos más') +
+          ' (' + waitingPending + ' pend.)';
+        el.queueWaitingLabel.title = waitingEntries.map(function (w) { return w.fileName; }).join(', ');
+      } else if (nextEntry) {
+        el.queueWaitingLabel.textContent = '0 detrás del siguiente';
+        el.queueWaitingLabel.title = '';
+      } else {
+        el.queueWaitingLabel.textContent = '0 en espera';
+        el.queueWaitingLabel.title = '';
+      }
+    }
+
+    if (!el.queueList) return;
+    el.queueList.innerHTML = '';
+
+    var displayed = getDisplayedBatch();
+    var displayedId = displayed ? displayed.id : null;
+    var fragment = document.createDocumentFragment();
+    var orderNum = 0;
+
+    queue.forEach(function (entry) {
+      var meta = getQueueRoleMeta(entry);
+      var isViewed = displayedId === entry.id;
+      var li = document.createElement('li');
+      li.className = 'queue-item ' + meta.itemCls + (isViewed && queue.length > 1 ? ' queue-item-viewing' : '');
+
+      var mainDiv = document.createElement('div');
+      mainDiv.className = 'queue-item-main';
+
+      var posSpan = document.createElement('span');
+      posSpan.className = 'queue-pos';
+      if (entry.status === 'completed') {
+        posSpan.textContent = '✓';
+        posSpan.title = 'Lote completado';
+      } else {
+        orderNum += 1;
+        posSpan.textContent = '#' + orderNum;
+        posSpan.title = 'Posición #' + orderNum + ' en la cola';
+      }
+      mainDiv.appendChild(posSpan);
+
+      var infoDiv = document.createElement('div');
+      infoDiv.className = 'queue-item-info';
+
+      var topRow = document.createElement('div');
+      topRow.className = 'queue-item-top';
+
+      var roleBadge = document.createElement('span');
+      roleBadge.className = 'queue-badge ' + meta.cls;
+      if (entry.queueRole === 'active' && !(entry.pendingCount === 0 && entry.sentCount > 0)) {
+        roleBadge.textContent = '● ' + meta.text;
+      } else if (entry.queueRole === 'next') {
+        roleBadge.textContent = '➜ ' + meta.text;
+      } else if (entry.queueRole === 'waiting') {
+        roleBadge.textContent = '⏳ ' + meta.text;
+      } else {
+        roleBadge.textContent = '✓ ' + meta.text;
+      }
+      topRow.appendChild(roleBadge);
+
+      var nameSpan = document.createElement('span');
+      nameSpan.className = 'queue-item-name';
+      nameSpan.textContent = entry.fileName;
+      topRow.appendChild(nameSpan);
+
+      if (entry.sheetName) {
+        var sheetChip = document.createElement('span');
+        sheetChip.className = 'meta-chip';
+        sheetChip.textContent = entry.sheetName;
+        topRow.appendChild(sheetChip);
+      }
+
+      if (isViewed && queue.length > 1) {
+        var viewingBadge = document.createElement('span');
+        viewingBadge.className = 'queue-badge queue-badge-viewing';
+        viewingBadge.textContent = 'Viendo';
+        topRow.appendChild(viewingBadge);
+      }
+
+      infoDiv.appendChild(topRow);
+
+      var validTotal = Number(entry.pendingCount || 0) + Number(entry.sentCount || 0);
+      var pct = validTotal > 0 ? Math.round((Number(entry.sentCount || 0) / validTotal) * 100) : 0;
+
+      var subRow = document.createElement('div');
+      subRow.className = 'queue-item-sub';
+
+      var countsSpan = document.createElement('span');
+      var statsParts = [
+        entry.sentCount + '/' + validTotal + ' enviados',
+        entry.pendingCount + ' pendientes'
+      ];
+      if (entry.errorCount > 0) {
+        statsParts.push(entry.errorCount + (entry.errorCount === 1 ? ' inválido' : ' inválidos'));
+      }
+      countsSpan.textContent = statsParts.join(' · ');
+      subRow.appendChild(countsSpan);
+
+      var miniBar = document.createElement('div');
+      miniBar.className = 'queue-mini-bar';
+      miniBar.title = pct + '% completado';
+      var miniFill = document.createElement('div');
+      miniFill.className = 'queue-mini-fill';
+      miniFill.style.width = pct + '%';
+      miniBar.appendChild(miniFill);
+      subRow.appendChild(miniBar);
+
+      infoDiv.appendChild(subRow);
+      mainDiv.appendChild(infoDiv);
+      li.appendChild(mainDiv);
+
+      var actionsDiv = document.createElement('div');
+      actionsDiv.className = 'queue-item-actions';
+
+      if (entry.status === 'queued') {
+        var queuedPos = queuedEntries.findIndex(function (q) { return q.id === entry.id; });
+
+        var upBtn = document.createElement('button');
+        upBtn.type = 'button';
+        upBtn.className = 'icon-btn';
+        upBtn.textContent = '↑';
+        upBtn.title = 'Subir prioridad en la cola';
+        upBtn.setAttribute('aria-label', 'Subir prioridad de ' + entry.fileName);
+        upBtn.disabled = queuedPos <= 0;
+        upBtn.addEventListener('click', function () {
+          moveBatchById(entry.id, 'up');
+        });
+        actionsDiv.appendChild(upBtn);
+
+        var downBtn = document.createElement('button');
+        downBtn.type = 'button';
+        downBtn.className = 'icon-btn';
+        downBtn.textContent = '↓';
+        downBtn.title = 'Bajar prioridad en la cola';
+        downBtn.setAttribute('aria-label', 'Bajar prioridad de ' + entry.fileName);
+        downBtn.disabled = queuedPos === -1 || queuedPos >= queuedEntries.length - 1;
+        downBtn.addEventListener('click', function () {
+          moveBatchById(entry.id, 'down');
+        });
+        actionsDiv.appendChild(downBtn);
+
+        var runBtn = document.createElement('button');
+        runBtn.type = 'button';
+        runBtn.className = 'btn btn-whatsapp-outline btn-sm';
+        runBtn.textContent = 'Ejecutar';
+        runBtn.title = 'Poner este Excel en ejecución ahora';
+        runBtn.addEventListener('click', function () {
+          activateBatchById(entry.id);
+        });
+        actionsDiv.appendChild(runBtn);
+      }
+
+      var viewBtn = document.createElement('button');
+      viewBtn.type = 'button';
+      viewBtn.className = 'btn btn-secondary btn-sm';
+      viewBtn.textContent = isViewed ? 'Viendo' : 'Ver';
+      viewBtn.disabled = isViewed;
+      viewBtn.title = isViewed ? 'Mostrando contactos de este lote' : 'Ver contactos de este Excel';
+      viewBtn.addEventListener('click', function () {
+        viewBatchById(entry.id);
+      });
+      actionsDiv.appendChild(viewBtn);
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn btn-danger-ghost btn-sm';
+      delBtn.textContent = 'Eliminar';
+      delBtn.title = 'Eliminar "' + entry.fileName + '" de la cola';
+      delBtn.addEventListener('click', function () {
+        deleteBatchById(entry.id);
+      });
+      actionsDiv.appendChild(delBtn);
+
+      li.appendChild(actionsDiv);
+      fragment.appendChild(li);
+    });
+
+    el.queueList.appendChild(fragment);
+  }
+
   function renderStats() {
-    var items = state.batch ? state.batch.items : [];
+    var displayed = getDisplayedBatch();
+    var viewingActive = isViewingActiveBatch();
+    var items = displayed ? displayed.items : [];
     var total = items.length;
     var pending = 0;
     var sent = 0;
@@ -1532,8 +2511,10 @@
     el.progressBar.style.width = pct + '%';
     el.progressText.textContent = sent + ' de ' + validTotal + ' válidos enviados (' + pct + '%)';
 
-    el.btnOpenNext.disabled = pending === 0 || claimingNext || state.adbBusy || state.adbRoundBusy;
-    if (state.adbRoundBusy) {
+    el.btnOpenNext.disabled = !viewingActive || pending === 0 || claimingNext || state.adbBusy || state.adbRoundBusy;
+    if (!viewingActive) {
+      el.btnOpenNext.textContent = 'Vista previa (no en ejecución)';
+    } else if (state.adbRoundBusy) {
       el.btnOpenNext.textContent = 'Ronda en curso...';
     } else if (state.adbBusy) {
       el.btnOpenNext.textContent = 'Abriendo en celular...';
@@ -1552,8 +2533,10 @@
         var altPrefix = state.adbPackage === 'alternate'
           ? (' · ' + formatAdbPackageShort(resolveTargetAdbPackage()))
           : '';
-        el.btnOpenRound.disabled = roundCount === 0 || claimingNext || state.adbBusy || state.adbRoundBusy;
-        if (state.adbRoundBusy) {
+        el.btnOpenRound.disabled = !viewingActive || roundCount === 0 || claimingNext || state.adbBusy || state.adbRoundBusy;
+        if (!viewingActive) {
+          el.btnOpenRound.textContent = 'Abrir ronda (lote en cola)';
+        } else if (state.adbRoundBusy) {
           el.btnOpenRound.textContent = 'Abriendo ronda...';
         } else if (devCount === 0) {
           el.btnOpenRound.textContent = 'Abrir ronda (sin celulares)';
@@ -1576,17 +2559,21 @@
   }
 
   function renderTable() {
+    var displayed = getDisplayedBatch();
+    var viewingActive = isViewingActiveBatch();
+    var displayedEntry = getDisplayedQueueEntry();
+    var isQueuedPreview = Boolean(displayedEntry && displayedEntry.status === 'queued');
     var filtered = getFilteredItems();
     el.contactsTbody.innerHTML = '';
 
-    if (filtered.length === 0) {
+    if (!displayed || filtered.length === 0) {
       el.emptyFilterState.classList.remove('hidden');
       return;
     }
     el.emptyFilterState.classList.add('hidden');
 
     var fragment = document.createDocumentFragment();
-    var allItems = state.batch.items;
+    var allItems = displayed.items;
 
     filtered.forEach(function (item) {
       var position = allItems.indexOf(item) + 1;
@@ -1703,17 +2690,27 @@
       if (item.status === 'sent') {
         statusBtn.className = 'status-badge status-sent';
         statusBtn.textContent = 'Enviado';
-        statusBtn.title = 'Clic para marcar como pendiente';
-        statusBtn.addEventListener('click', function () {
-          toggleItemStatus(item.id);
-        });
+        if (isQueuedPreview) {
+          statusBtn.disabled = true;
+          statusBtn.title = 'Lote en cola de espera';
+        } else {
+          statusBtn.title = 'Clic para marcar como pendiente';
+          statusBtn.addEventListener('click', function () {
+            toggleItemStatus(item.id);
+          });
+        }
       } else if (item.status === 'pending') {
         statusBtn.className = 'status-badge status-pending';
         statusBtn.textContent = 'Pendiente';
-        statusBtn.title = 'Clic para marcar como enviado';
-        statusBtn.addEventListener('click', function () {
-          toggleItemStatus(item.id);
-        });
+        if (isQueuedPreview) {
+          statusBtn.disabled = true;
+          statusBtn.title = 'Lote en cola de espera';
+        } else {
+          statusBtn.title = 'Clic para marcar como enviado';
+          statusBtn.addEventListener('click', function () {
+            toggleItemStatus(item.id);
+          });
+        }
       } else {
         statusBtn.className = 'status-badge status-error';
         statusBtn.textContent = 'Error';
@@ -1735,48 +2732,51 @@
       var stack = document.createElement('div');
       stack.className = 'action-stack';
 
-      if (item.phoneValid) {
-        if (state.openMode === 'adb') {
-          var adbBtn = document.createElement('button');
-          adbBtn.type = 'button';
-          adbBtn.className = item.status === 'sent'
-            ? 'btn btn-whatsapp-outline btn-sm'
-            : 'btn btn-whatsapp btn-sm';
-          adbBtn.disabled = state.adbBusy;
-          if (state.adbBusy && state.adbBusyItemId === item.id) {
-            adbBtn.textContent = 'Abriendo...';
-          } else {
-            adbBtn.textContent = item.status === 'sent' ? 'Volver a abrir' : 'Abrir en celular';
-          }
-          adbBtn.addEventListener('click', function () {
-            openWhatsAppViaAdb(item, false);
-          });
-          stack.appendChild(adbBtn);
-        } else {
-          var waLink = document.createElement('a');
-          waLink.href = getItemActionUrl(item);
-          if (state.openMode !== 'desktop') {
-            waLink.target = '_blank';
-            waLink.rel = 'noopener noreferrer';
-          }
-          waLink.className = item.status === 'sent'
-            ? 'btn btn-whatsapp-outline btn-sm'
-            : 'btn btn-whatsapp btn-sm';
-          waLink.textContent = item.status === 'sent' ? 'Volver a abrir' : 'Abrir WhatsApp';
-          waLink.addEventListener('click', function (e) {
-            if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
-              e.preventDefault();
-              openWhatsAppForItem(item);
-            }
-            markItemSent(item.id);
-          });
-          stack.appendChild(waLink);
-        }
-      } else {
+      if (!item.phoneValid) {
         var disabledSpan = document.createElement('span');
         disabledSpan.className = 'contact-meta';
         disabledSpan.textContent = 'Corregir en Excel';
         stack.appendChild(disabledSpan);
+      } else if (!viewingActive) {
+        var previewSpan = document.createElement('span');
+        previewSpan.className = 'contact-meta';
+        previewSpan.textContent = isQueuedPreview ? 'En cola de espera' : 'Lote completado';
+        stack.appendChild(previewSpan);
+      } else if (state.openMode === 'adb') {
+        var adbBtn = document.createElement('button');
+        adbBtn.type = 'button';
+        adbBtn.className = item.status === 'sent'
+          ? 'btn btn-whatsapp-outline btn-sm'
+          : 'btn btn-whatsapp btn-sm';
+        adbBtn.disabled = state.adbBusy;
+        if (state.adbBusy && state.adbBusyItemId === item.id) {
+          adbBtn.textContent = 'Abriendo...';
+        } else {
+          adbBtn.textContent = item.status === 'sent' ? 'Volver a abrir' : 'Abrir en celular';
+        }
+        adbBtn.addEventListener('click', function () {
+          openWhatsAppViaAdb(item, false);
+        });
+        stack.appendChild(adbBtn);
+      } else {
+        var waLink = document.createElement('a');
+        waLink.href = getItemActionUrl(item);
+        if (state.openMode !== 'desktop') {
+          waLink.target = '_blank';
+          waLink.rel = 'noopener noreferrer';
+        }
+        waLink.className = item.status === 'sent'
+          ? 'btn btn-whatsapp-outline btn-sm'
+          : 'btn btn-whatsapp btn-sm';
+        waLink.textContent = item.status === 'sent' ? 'Volver a abrir' : 'Abrir WhatsApp';
+        waLink.addEventListener('click', function (e) {
+          if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
+            e.preventDefault();
+            openWhatsAppForItem(item);
+          }
+          markItemSent(item.id);
+        });
+        stack.appendChild(waLink);
       }
 
       tdAction.appendChild(stack);
@@ -1807,7 +2807,15 @@
       li.className = 'activity-item';
       if (entry.eventType === 'item_sent') li.classList.add('activity-sent');
       else if (entry.eventType === 'item_pending') li.classList.add('activity-pending');
-      else if (entry.eventType === 'batch_loaded' || entry.eventType === 'batch_cleared') li.classList.add('activity-batch');
+      else if (
+        entry.eventType === 'batch_loaded' ||
+        entry.eventType === 'batch_cleared' ||
+        entry.eventType === 'batch_advanced' ||
+        entry.eventType === 'batch_activated' ||
+        entry.eventType === 'batch_reordered'
+      ) {
+        li.classList.add('activity-batch');
+      }
 
       var timeSpan = document.createElement('span');
       timeSpan.className = 'activity-time';
@@ -1832,8 +2840,10 @@
     }
 
     renderActivity();
+    renderQueue();
 
-    if (!state.batch) {
+    var displayed = getDisplayedBatch();
+    if (!displayed) {
       el.uploadSection.classList.remove('hidden');
       el.workspaceSection.classList.add('hidden');
       return;
@@ -1842,10 +2852,39 @@
     el.uploadSection.classList.add('hidden');
     el.workspaceSection.classList.remove('hidden');
 
-    el.fileNameLabel.textContent = state.batch.fileName;
-    el.sheetNameBadge.textContent = 'Hoja: ' + state.batch.sheetName;
+    var displayedEntry = getDisplayedQueueEntry();
+    var roleMeta = getQueueRoleMeta(displayedEntry);
+    var viewingActive = isViewingActiveBatch();
 
-    var cols = state.batch.detectedColumns || {};
+    if (el.activeBatchRoleBadge) {
+      el.activeBatchRoleBadge.className = 'queue-badge ' + roleMeta.cls;
+      el.activeBatchRoleBadge.textContent = roleMeta.text;
+    }
+
+    if (el.previewBanner) {
+      if (!viewingActive) {
+        el.previewBanner.classList.remove('hidden');
+        var activeInfo = state.batch
+          ? (' El envío sigue ejecutándose sobre "' + state.batch.fileName + '".')
+          : ' No hay ningún lote en ejecución actualmente.';
+        el.previewBannerText.textContent =
+          'Vista previa de "' + displayed.fileName + '" (' + roleMeta.text + ').' + activeInfo;
+        if (el.btnPreviewActivate) {
+          var canActivate = Boolean(displayedEntry && displayedEntry.status === 'queued');
+          el.btnPreviewActivate.classList.toggle('hidden', !canActivate);
+        }
+        if (el.btnPreviewBack) {
+          el.btnPreviewBack.classList.toggle('hidden', !state.batch);
+        }
+      } else {
+        el.previewBanner.classList.add('hidden');
+      }
+    }
+
+    el.fileNameLabel.textContent = displayed.fileName;
+    el.sheetNameBadge.textContent = 'Hoja: ' + displayed.sheetName;
+
+    var cols = displayed.detectedColumns || {};
     el.detectedColsLabel.textContent =
       'Columnas detectadas → Nombre: "' + (cols.nombre || 'nombre') +
       '" · Apellido: "' + (cols.apellido || 'apellido') +
@@ -1882,30 +2921,25 @@
     }
 
     var pendingUpdates = [];
-    if (state.batch) {
-      var prev = -1;
-      state.batch.items.forEach(function (item) {
-        if (item.status === 'pending') {
-          var nextIdx = Templates.pickRandomIndex(parsed.length, prev);
-          prev = nextIdx;
-          var nextMsg = Templates.renderMessage(parsed[nextIdx], item);
-          var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMsg) : '';
-          pendingUpdates.push({
-            id: item.id,
-            variantIndex: nextIdx,
-            message: nextMsg,
-            waUrl: nextWaUrl
-          });
-          if (!state.serverMode) {
-            item.variantIndex = nextIdx;
-            item.message = nextMsg;
-            item.waUrl = nextWaUrl;
-          }
-        }
-      });
-    }
-
     if (state.serverMode) {
+      if (state.batch) {
+        var prev = -1;
+        state.batch.items.forEach(function (item) {
+          if (item.status === 'pending') {
+            var nextIdx = Templates.pickRandomIndex(parsed.length, prev);
+            prev = nextIdx;
+            var nextMsg = Templates.renderMessage(parsed[nextIdx], item);
+            var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMsg) : '';
+            pendingUpdates.push({
+              id: item.id,
+              variantIndex: nextIdx,
+              message: nextMsg,
+              waUrl: nextWaUrl
+            });
+          }
+        });
+      }
+
       apiFetch('/api/variants', {
         method: 'PUT',
         body: {
@@ -1915,7 +2949,8 @@
       }).then(function (resp) {
         if (typeof resp.revision === 'number') state.revision = resp.revision;
         state.variants = resp.variants || parsed;
-        if (resp.batch) state.batch = resp.batch;
+        if (resp.batch !== undefined) state.batch = resp.batch;
+        if (Array.isArray(resp.queue)) state.queue = resp.queue;
         if (resp.activityEntry) prependActivity(resp.activityEntry);
         closeTemplatesModal();
         renderAll();
@@ -1928,9 +2963,25 @@
       return;
     }
 
+    state.localBatches.forEach(function (batchObj) {
+      var prevLocal = -1;
+      batchObj.items.forEach(function (item) {
+        if (item.status === 'pending') {
+          var nextIdx = Templates.pickRandomIndex(parsed.length, prevLocal);
+          prevLocal = nextIdx;
+          var nextMsg = Templates.renderMessage(parsed[nextIdx], item);
+          var nextWaUrl = item.phoneValid ? Templates.buildWaMeUrl(item.phoneNormalized, nextMsg) : '';
+          item.variantIndex = nextIdx;
+          item.message = nextMsg;
+          item.waUrl = nextWaUrl;
+        }
+      });
+    });
+
     state.variants = parsed;
     saveStoredVariants();
-    saveStoredBatch();
+    reconcileLocalQueue();
+    saveStoredLocalBatches();
     closeTemplatesModal();
     renderAll();
     showToast('Se guardaron ' + parsed.length + ' variantes.');
@@ -1961,13 +3012,36 @@
     e.preventDefault();
     el.dropzone.classList.remove('dragover');
     if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleFile(e.dataTransfer.files[0]);
+      handleFiles(e.dataTransfer.files);
     }
   });
 
+  if (el.queueSection) {
+    el.queueSection.addEventListener('dragover', function (e) {
+      if (e.dataTransfer && e.dataTransfer.types && Array.prototype.indexOf.call(e.dataTransfer.types, 'Files') !== -1) {
+        e.preventDefault();
+        el.queueSection.classList.add('dragover');
+      }
+    });
+
+    el.queueSection.addEventListener('dragleave', function (e) {
+      if (!el.queueSection.contains(e.relatedTarget)) {
+        el.queueSection.classList.remove('dragover');
+      }
+    });
+
+    el.queueSection.addEventListener('drop', function (e) {
+      e.preventDefault();
+      el.queueSection.classList.remove('dragover');
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        handleFiles(e.dataTransfer.files);
+      }
+    });
+  }
+
   el.fileInput.addEventListener('change', function (e) {
     if (e.target.files && e.target.files.length > 0) {
-      handleFile(e.target.files[0]);
+      handleFiles(e.target.files);
     }
   });
 
@@ -1975,34 +3049,45 @@
     el.fileInput.click();
   });
 
+  if (el.btnAddToQueue) {
+    el.btnAddToQueue.addEventListener('click', function () {
+      el.fileInput.click();
+    });
+  }
+
+  if (el.btnClearCompleted) {
+    el.btnClearCompleted.addEventListener('click', clearCompletedBatches);
+  }
+
+  if (el.btnClearQueue) {
+    el.btnClearQueue.addEventListener('click', clearEntireQueue);
+  }
+
+  if (el.btnPreviewActivate) {
+    el.btnPreviewActivate.addEventListener('click', function () {
+      if (state.viewingBatchId !== null) {
+        activateBatchById(state.viewingBatchId);
+      }
+    });
+  }
+
+  if (el.btnPreviewBack) {
+    el.btnPreviewBack.addEventListener('click', function () {
+      state.viewingBatchId = null;
+      state.viewedBatch = null;
+      state.filter = 'all';
+      state.search = '';
+      if (el.searchInput) el.searchInput.value = '';
+      renderAll();
+    });
+  }
+
   el.btnRerollPending.addEventListener('click', rerollAllPending);
 
   el.btnClearBatch.addEventListener('click', function () {
-    if (!state.batch) return;
-
-    if (state.serverMode) {
-      apiFetch('/api/batch', { method: 'DELETE' }).then(function (resp) {
-        if (typeof resp.revision === 'number') state.revision = resp.revision;
-        state.batch = null;
-        state.adbLastRound = [];
-        if (resp.activityEntry) prependActivity(resp.activityEntry);
-        showAlert('');
-        renderAll();
-        showToast('Lista limpiada en todas las PCs.');
-      }).catch(function (err) {
-        if (err && err.message !== 'SESSION_EXPIRED') {
-          showToast('Error al limpiar la lista: ' + err.message);
-        }
-      });
-      return;
-    }
-
-    state.batch = null;
-    state.adbLastRound = [];
-    saveStoredBatch();
-    showAlert('');
-    renderAll();
-    showToast('Lista limpiada.');
+    var displayed = getDisplayedBatch();
+    if (!displayed) return;
+    deleteBatchById(displayed.id);
   });
 
   el.btnSampleExcel.addEventListener('click', function () {
@@ -2166,6 +3251,7 @@
   }
 
   // Initial render
+  reconcileLocalQueue();
   renderAll();
   syncAdbPolling();
   initServerIntegration();

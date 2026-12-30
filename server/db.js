@@ -29,7 +29,10 @@ function createStore(dbPath) {
       file_name TEXT NOT NULL,
       sheet_name TEXT NOT NULL,
       detected_columns_json TEXT NOT NULL,
-      loaded_at TEXT NOT NULL
+      loaded_at TEXT NOT NULL,
+      queue_order INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'queued',
+      completed_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS contacts (
@@ -63,21 +66,121 @@ function createStore(dbPath) {
     );
   `);
 
-  db.exec(`INSERT OR IGNORE INTO app_meta (key, value) VALUES ('revision', '1');`);
+  // Migración segura para bases SQLite existentes previas a la cola de lotes
+  const batchCols = new Set(
+    db.prepare('PRAGMA table_info(batches)').all().map((c) => c.name)
+  );
+  if (!batchCols.has('queue_order')) {
+    db.exec('ALTER TABLE batches ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!batchCols.has('status')) {
+    db.exec("ALTER TABLE batches ADD COLUMN status TEXT NOT NULL DEFAULT 'queued';");
+  }
+  if (!batchCols.has('completed_at')) {
+    db.exec('ALTER TABLE batches ADD COLUMN completed_at TEXT;');
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_batches_status_order
+      ON batches(status, queue_order, id);
+    UPDATE batches SET queue_order = id WHERE queue_order IS NULL OR queue_order <= 0;
+    UPDATE batches SET status = 'queued' WHERE status IS NULL OR status NOT IN ('active', 'queued', 'completed');
+    INSERT OR IGNORE INTO app_meta (key, value) VALUES ('revision', '1');
+  `);
 
   const stmtGetMeta = db.prepare('SELECT value FROM app_meta WHERE key = ?');
   const stmtSetMeta = db.prepare(
     'INSERT INTO app_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   );
-  const stmtGetBatch = db.prepare(
-    'SELECT id, file_name, sheet_name, detected_columns_json, loaded_at FROM batches ORDER BY id DESC LIMIT 1'
+  const stmtGetActiveBatches = db.prepare(`
+    SELECT id, file_name, sheet_name, detected_columns_json, loaded_at, queue_order, status, completed_at
+    FROM batches
+    WHERE status = 'active'
+    ORDER BY queue_order ASC, id ASC
+  `);
+  const stmtGetActiveBatch = db.prepare(`
+    SELECT id, file_name, sheet_name, detected_columns_json, loaded_at, queue_order, status, completed_at
+    FROM batches
+    WHERE status = 'active'
+    ORDER BY queue_order ASC, id ASC
+    LIMIT 1
+  `);
+  const stmtGetBatchRowById = db.prepare(`
+    SELECT id, file_name, sheet_name, detected_columns_json, loaded_at, queue_order, status, completed_at
+    FROM batches
+    WHERE id = ?
+  `);
+  const stmtGetQueuedBatches = db.prepare(`
+    SELECT id, file_name, sheet_name, detected_columns_json, loaded_at, queue_order, status, completed_at
+    FROM batches
+    WHERE status = 'queued'
+    ORDER BY queue_order ASC, id ASC
+  `);
+  const stmtGetFirstQueuedBatch = db.prepare(`
+    SELECT id, file_name, sheet_name, detected_columns_json, loaded_at, queue_order, status, completed_at
+    FROM batches
+    WHERE status = 'queued'
+    ORDER BY queue_order ASC, id ASC
+    LIMIT 1
+  `);
+  const stmtGetMaxQueueOrder = db.prepare(
+    'SELECT COALESCE(MAX(queue_order), 0) AS max_order FROM batches'
+  );
+  const stmtGetMinQueuedOrder = db.prepare(
+    "SELECT MIN(queue_order) AS min_order FROM batches WHERE status = 'queued'"
+  );
+  const stmtInsertBatch = db.prepare(`
+    INSERT INTO batches (file_name, sheet_name, detected_columns_json, loaded_at, queue_order, status, completed_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtSetBatchStatus = db.prepare(
+    'UPDATE batches SET status = ?, completed_at = ? WHERE id = ?'
+  );
+  const stmtSetBatchOrder = db.prepare(
+    'UPDATE batches SET queue_order = ? WHERE id = ?'
   );
   const stmtDeleteBatches = db.prepare('DELETE FROM batches');
-  const stmtInsertBatch = db.prepare(
-    'INSERT INTO batches (file_name, sheet_name, detected_columns_json, loaded_at) VALUES (?, ?, ?, ?)'
+  const stmtDeleteBatchById = db.prepare('DELETE FROM batches WHERE id = ?');
+  const stmtDeleteCompletedBatches = db.prepare(
+    "DELETE FROM batches WHERE status = 'completed'"
   );
+  const stmtGetBatchCounts = db.prepare(`
+    SELECT
+      COUNT(id) AS total_count,
+      SUM(CASE WHEN status = 'pending' AND phone_valid = 1 AND phone_normalized <> '' THEN 1 ELSE 0 END) AS pending_count,
+      SUM(CASE WHEN status = 'sent' THEN 1 ELSE 0 END) AS sent_count,
+      SUM(CASE WHEN status = 'error' OR phone_valid = 0 THEN 1 ELSE 0 END) AS error_count
+    FROM contacts
+    WHERE batch_id = ?
+  `);
+  const stmtGetQueueSummary = db.prepare(`
+    SELECT
+      b.id,
+      b.file_name,
+      b.sheet_name,
+      b.detected_columns_json,
+      b.loaded_at,
+      b.queue_order,
+      b.status,
+      b.completed_at,
+      COUNT(c.id) AS total_count,
+      SUM(CASE WHEN c.status = 'pending' AND c.phone_valid = 1 AND c.phone_normalized <> '' THEN 1 ELSE 0 END) AS pending_count,
+      SUM(CASE WHEN c.status = 'sent' THEN 1 ELSE 0 END) AS sent_count,
+      SUM(CASE WHEN c.status = 'error' OR c.phone_valid = 0 THEN 1 ELSE 0 END) AS error_count
+    FROM batches b
+    LEFT JOIN contacts c ON c.batch_id = b.id
+    GROUP BY b.id
+    ORDER BY
+      CASE b.status
+        WHEN 'active' THEN 0
+        WHEN 'queued' THEN 1
+        ELSE 2
+      END ASC,
+      b.queue_order ASC,
+      b.id ASC
+  `);
   const stmtGetContacts = db.prepare(`
-    SELECT id, excel_row, nombre, apellido, telefono_raw, phone_valid,
+    SELECT id, batch_id, excel_row, nombre, apellido, telefono_raw, phone_valid,
            phone_normalized, phone_note, phone_reason, variant_index,
            message, wa_url, status, sent_at
     FROM contacts
@@ -85,7 +188,7 @@ function createStore(dbPath) {
     ORDER BY position ASC
   `);
   const stmtGetContactById = db.prepare(`
-    SELECT id, excel_row, nombre, apellido, telefono_raw, phone_valid,
+    SELECT id, batch_id, excel_row, nombre, apellido, telefono_raw, phone_valid,
            phone_normalized, phone_note, phone_reason, variant_index,
            message, wa_url, status, sent_at
     FROM contacts
@@ -130,6 +233,26 @@ function createStore(dbPath) {
     'SELECT id, event_type, summary, created_at FROM activity_log ORDER BY id DESC LIMIT ?'
   );
 
+  function reconcileActiveBatch() {
+    const actives = stmtGetActiveBatches.all();
+    if (actives.length > 1) {
+      for (let i = 1; i < actives.length; i++) {
+        stmtSetBatchStatus.run('queued', null, actives[i].id);
+      }
+      return null;
+    }
+    if (actives.length === 1) {
+      return null;
+    }
+    const nextQueued = stmtGetFirstQueuedBatch.get();
+    if (!nextQueued) return null;
+    stmtSetBatchStatus.run('active', null, nextQueued.id);
+    return stmtGetBatchRowById.get(nextQueued.id);
+  }
+
+  // Asegurar estado consistente al arrancar (incluyendo DB migradas)
+  reconcileActiveBatch();
+
   function getRevision() {
     const row = stmtGetMeta.get('revision');
     const parsed = row ? Number.parseInt(row.value, 10) : 1;
@@ -142,10 +265,29 @@ function createStore(dbPath) {
     return next;
   }
 
+  function parseDetectedColumns(jsonText) {
+    try {
+      return JSON.parse(jsonText || '{}');
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function getBatchCounts(batchId) {
+    const row = stmtGetBatchCounts.get(batchId) || {};
+    return {
+      totalCount: Number(row.total_count || 0),
+      pendingCount: Number(row.pending_count || 0),
+      sentCount: Number(row.sent_count || 0),
+      errorCount: Number(row.error_count || 0)
+    };
+  }
+
   function mapContactRow(row) {
     if (!row) return null;
     return {
       id: row.id,
+      batchId: row.batch_id,
       excelRow: row.excel_row,
       nombre: row.nombre,
       apellido: row.apellido,
@@ -213,26 +355,74 @@ function createStore(dbPath) {
     return null;
   }
 
-  function getActiveBatch() {
-    const batchRow = stmtGetBatch.get();
+  function buildBatchObject(batchRow) {
     if (!batchRow) return null;
-
-    let detectedColumns = {};
-    try {
-      detectedColumns = JSON.parse(batchRow.detected_columns_json || '{}');
-    } catch (_) {
-      detectedColumns = {};
-    }
-
     const contacts = stmtGetContacts.all(batchRow.id).map(mapContactRow);
     return {
       id: batchRow.id,
       fileName: batchRow.file_name,
       sheetName: batchRow.sheet_name,
-      detectedColumns,
+      detectedColumns: parseDetectedColumns(batchRow.detected_columns_json),
       loadedAt: batchRow.loaded_at,
+      queueOrder: batchRow.queue_order,
+      status: batchRow.status,
+      completedAt: batchRow.completed_at || null,
       items: contacts
     };
+  }
+
+  function getActiveBatch() {
+    const batchRow = stmtGetActiveBatch.get();
+    return buildBatchObject(batchRow);
+  }
+
+  function getBatchById(batchId) {
+    const batchRow = stmtGetBatchRowById.get(batchId);
+    return buildBatchObject(batchRow);
+  }
+
+  function getQueueSummary() {
+    const rows = stmtGetQueueSummary.all();
+    let queuedIdx = 0;
+
+    return rows.map((row) => {
+      const totalCount = Number(row.total_count || 0);
+      const pendingCount = Number(row.pending_count || 0);
+      const sentCount = Number(row.sent_count || 0);
+      const errorCount = Number(row.error_count || 0);
+
+      let queueRole = 'completed';
+      let waitingPosition = null;
+
+      if (row.status === 'active') {
+        queueRole = 'active';
+      } else if (row.status === 'queued') {
+        if (queuedIdx === 0) {
+          queueRole = 'next';
+        } else {
+          queueRole = 'waiting';
+          waitingPosition = queuedIdx;
+        }
+        queuedIdx += 1;
+      }
+
+      return {
+        id: row.id,
+        fileName: row.file_name,
+        sheetName: row.sheet_name,
+        detectedColumns: parseDetectedColumns(row.detected_columns_json),
+        loadedAt: row.loaded_at,
+        queueOrder: row.queue_order,
+        status: row.status,
+        completedAt: row.completed_at || null,
+        queueRole,
+        waitingPosition,
+        totalCount,
+        pendingCount,
+        sentCount,
+        errorCount
+      };
+    });
   }
 
   function getRecentActivity() {
@@ -244,6 +434,7 @@ function createStore(dbPath) {
       revision: getRevision(),
       variants: getStoredVariants(),
       batch: getActiveBatch(),
+      queue: getQueueSummary(),
       activity: getRecentActivity()
     };
   }
@@ -253,7 +444,38 @@ function createStore(dbPath) {
     return full || item.phoneNormalized || item.telefonoRaw || `Fila #${item.excelRow}`;
   }
 
-  function replaceBatch(batchInput) {
+  function maybeAutoAdvanceActiveBatch(batchId) {
+    const activeRow = stmtGetActiveBatch.get();
+    if (!activeRow || activeRow.id !== batchId) {
+      return { advanced: false };
+    }
+    const counts = getBatchCounts(activeRow.id);
+    if (counts.pendingCount > 0) {
+      return { advanced: false };
+    }
+    const nextQueued = stmtGetFirstQueuedBatch.get();
+    if (!nextQueued) {
+      return { advanced: false };
+    }
+
+    const now = new Date().toISOString();
+    stmtSetBatchStatus.run('completed', now, activeRow.id);
+    stmtSetBatchStatus.run('active', null, nextQueued.id);
+
+    const advanceActivity = recordActivity(
+      'batch_advanced',
+      `Lote "${activeRow.file_name}" completado · En ejecución: "${nextQueued.file_name}"`
+    );
+
+    return {
+      advanced: true,
+      finishedBatch: activeRow,
+      nextBatch: nextQueued,
+      advanceActivity
+    };
+  }
+
+  function enqueueBatch(batchInput) {
     return runTransaction(() => {
       const loadedAt = new Date().toISOString();
       const fileName = String(batchInput.fileName || 'archivo.xlsx').slice(0, 200);
@@ -263,27 +485,53 @@ function createStore(dbPath) {
         : {};
       const items = Array.isArray(batchInput.items) ? batchInput.items : [];
 
-      stmtDeleteBatches.run();
+      let validCount = 0;
+      let incomingPendingCount = 0;
+      for (let i = 0; i < items.length; i++) {
+        const raw = items[i] || {};
+        const phoneValid = Boolean(raw.phoneValid);
+        if (phoneValid) {
+          validCount += 1;
+          if (raw.status !== 'sent' && String(raw.phoneNormalized || '').trim()) {
+            incomingPendingCount += 1;
+          }
+        }
+      }
+
+      const activeRow = stmtGetActiveBatch.get();
+      const nextOrder = Number((stmtGetMaxQueueOrder.get() || {}).max_order || 0) + 1;
+
+      let initialStatus = 'queued';
+      if (!activeRow) {
+        initialStatus = 'active';
+      } else {
+        const activeCounts = getBatchCounts(activeRow.id);
+        if (activeCounts.pendingCount === 0 && incomingPendingCount > 0) {
+          stmtSetBatchStatus.run('completed', loadedAt, activeRow.id);
+          initialStatus = 'active';
+        }
+      }
+
       const inserted = stmtInsertBatch.run(
         fileName,
         sheetName,
         JSON.stringify(detectedColumns),
-        loadedAt
+        loadedAt,
+        nextOrder,
+        initialStatus,
+        null
       );
       const batchId = Number(inserted.lastInsertRowid);
 
-      let validCount = 0;
       for (let i = 0; i < items.length; i++) {
         const raw = items[i] || {};
         const phoneValid = Boolean(raw.phoneValid);
-        if (phoneValid) validCount += 1;
         const status = phoneValid
           ? (raw.status === 'sent' ? 'sent' : 'pending')
           : 'error';
         const sentAt = status === 'sent' ? (raw.sentAt || loadedAt) : null;
-        const id = typeof raw.id === 'string' && raw.id.trim()
-          ? raw.id.trim().slice(0, 80)
-          : `c_${batchId}_${i}`;
+        // ID único por lote y fila para evitar colisiones entre múltiples Excel
+        const id = `c_${batchId}_${i}`;
 
         stmtInsertContact.run(
           id,
@@ -305,14 +553,171 @@ function createStore(dbPath) {
         );
       }
 
+      const activitySummary = initialStatus === 'active'
+        ? `Se cargó "${fileName}" en ejecución (${items.length} contactos, ${validCount} válidos)`
+        : `Se agregó "${fileName}" a la cola de espera (${items.length} contactos, ${validCount} válidos)`;
+      const activityEntry = recordActivity('batch_loaded', activitySummary);
+      const revision = bumpRevision();
+      const queue = getQueueSummary();
+      const addedBatch = queue.find((b) => b.id === batchId) || null;
+
+      return {
+        revision,
+        addedBatch,
+        batch: getActiveBatch(),
+        queue,
+        activityEntry
+      };
+    });
+  }
+
+  function deleteBatch(batchId) {
+    return runTransaction(() => {
+      const target = stmtGetBatchRowById.get(batchId);
+      if (!target) return null;
+
+      stmtDeleteBatchById.run(batchId);
+      const promoted = target.status === 'active' ? reconcileActiveBatch() : null;
+
+      const summary = promoted
+        ? `Se eliminó "${target.file_name}" · En ejecución: "${promoted.file_name}"`
+        : `Se eliminó "${target.file_name}" de la cola`;
+      const activityEntry = recordActivity('batch_cleared', summary);
+      const revision = bumpRevision();
+
+      return {
+        revision,
+        deletedId: target.id,
+        promotedBatch: promoted ? { id: promoted.id, fileName: promoted.file_name } : null,
+        batch: getActiveBatch(),
+        queue: getQueueSummary(),
+        activityEntry
+      };
+    });
+  }
+
+  function activateBatch(batchId) {
+    return runTransaction(() => {
+      const target = stmtGetBatchRowById.get(batchId);
+      if (!target) return null;
+
+      if (target.status === 'active') {
+        return {
+          unchanged: true,
+          revision: getRevision(),
+          batch: getActiveBatch(),
+          queue: getQueueSummary(),
+          activityEntry: null
+        };
+      }
+
+      const targetCounts = getBatchCounts(target.id);
+      if (target.status === 'completed' && targetCounts.pendingCount === 0) {
+        return { completed: true };
+      }
+
+      const currentActive = stmtGetActiveBatch.get();
+      const minRow = stmtGetMinQueuedOrder.get();
+      const minOrder = minRow && minRow.min_order !== null && minRow.min_order !== undefined
+        ? Number(minRow.min_order)
+        : target.queue_order;
+
+      if (currentActive && currentActive.id !== target.id) {
+        const activeCounts = getBatchCounts(currentActive.id);
+        if (activeCounts.pendingCount === 0) {
+          stmtSetBatchStatus.run('completed', new Date().toISOString(), currentActive.id);
+        } else {
+          stmtSetBatchStatus.run('queued', null, currentActive.id);
+          stmtSetBatchOrder.run(minOrder - 1, currentActive.id);
+        }
+      }
+
+      stmtSetBatchStatus.run('active', null, target.id);
+      stmtSetBatchOrder.run(minOrder - 2, target.id);
       const activityEntry = recordActivity(
-        'batch_loaded',
-        `Se cargó "${fileName}" (${items.length} contactos, ${validCount} válidos)`
+        'batch_activated',
+        `Se puso en ejecución "${target.file_name}"`
       );
       const revision = bumpRevision();
+
       return {
         revision,
         batch: getActiveBatch(),
+        queue: getQueueSummary(),
+        activityEntry
+      };
+    });
+  }
+
+  function moveBatchInQueue(batchId, direction) {
+    return runTransaction(() => {
+      const queued = stmtGetQueuedBatches.all();
+      const idx = queued.findIndex((b) => b.id === batchId);
+      if (idx === -1) {
+        return { notQueued: true };
+      }
+
+      const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= queued.length) {
+        return {
+          unchanged: true,
+          revision: getRevision(),
+          batch: getActiveBatch(),
+          queue: getQueueSummary(),
+          activityEntry: null
+        };
+      }
+
+      // Re-numerar de forma limpia y permutar los dos lotes adyacentes
+      const reordered = queued.slice();
+      const tmp = reordered[idx];
+      reordered[idx] = reordered[swapIdx];
+      reordered[swapIdx] = tmp;
+
+      const baseOrder = 100;
+      for (let i = 0; i < reordered.length; i++) {
+        stmtSetBatchOrder.run(baseOrder + i * 10, reordered[i].id);
+      }
+
+      const label = direction === 'up' ? 'hacia arriba' : 'hacia abajo';
+      const activityEntry = recordActivity(
+        'batch_reordered',
+        `Se movió "${tmp.file_name}" ${label} en la cola`
+      );
+      const revision = bumpRevision();
+
+      return {
+        revision,
+        batch: getActiveBatch(),
+        queue: getQueueSummary(),
+        activityEntry
+      };
+    });
+  }
+
+  function clearCompletedBatches() {
+    return runTransaction(() => {
+      const res = stmtDeleteCompletedBatches.run();
+      const deletedCount = Number(res.changes || 0);
+      if (deletedCount === 0) {
+        return {
+          revision: getRevision(),
+          deletedCount: 0,
+          batch: getActiveBatch(),
+          queue: getQueueSummary(),
+          activityEntry: null
+        };
+      }
+
+      const label = deletedCount === 1 ? '1 lote completado' : `${deletedCount} lotes completados`;
+      const activityEntry = recordActivity('batch_cleared', `Se limpiaron ${label}`);
+      const revision = bumpRevision();
+
+      return {
+        revision,
+        deletedCount,
+        batch: getActiveBatch(),
+        queue: getQueueSummary(),
         activityEntry
       };
     });
@@ -320,16 +725,19 @@ function createStore(dbPath) {
 
   function clearBatch() {
     return runTransaction(() => {
-      const existing = stmtGetBatch.get();
+      const existing = stmtGetQueueSummary.all();
       stmtDeleteBatches.run();
-      const summary = existing
-        ? `Se limpió la lista "${existing.file_name}"`
-        : 'Se limpió la lista activa';
+      const summary = existing.length > 1
+        ? `Se vació la cola completa (${existing.length} lotes)`
+        : existing.length === 1
+          ? `Se limpió la lista "${existing[0].file_name}"`
+          : 'Se limpió la cola de lotes';
       const activityEntry = recordActivity('batch_cleared', summary);
       const revision = bumpRevision();
       return {
         revision,
         batch: null,
+        queue: [],
         activityEntry
       };
     });
@@ -342,6 +750,9 @@ function createStore(dbPath) {
 
       let activitySummary = '';
       let eventType = 'item_updated';
+      let batchAdvanced = false;
+      let queueChanged = false;
+      let advanceActivity = null;
       const displayName = formatContactName(current);
 
       if (patch.status === 'sent' || patch.status === 'pending') {
@@ -383,27 +794,85 @@ function createStore(dbPath) {
         return {
           revision: getRevision(),
           item: current,
+          queue: getQueueSummary(),
+          batchAdvanced: false,
+          queueChanged: false,
+          batch: null,
           activityEntry: null
         };
       }
 
       const updated = mapContactRow(stmtGetContactById.get(itemId));
       const activityEntry = recordActivity(eventType, activitySummary);
+
+      if (patch.status === 'sent') {
+        const adv = maybeAutoAdvanceActiveBatch(current.batchId);
+        if (adv.advanced) {
+          batchAdvanced = true;
+          advanceActivity = adv.advanceActivity;
+        }
+      } else if (patch.status === 'pending') {
+        const ownerBatch = stmtGetBatchRowById.get(current.batchId);
+        if (ownerBatch && ownerBatch.status === 'completed') {
+          const activeRow = stmtGetActiveBatch.get();
+          if (!activeRow) {
+            stmtSetBatchStatus.run('active', null, ownerBatch.id);
+          } else {
+            const activeCounts = getBatchCounts(activeRow.id);
+            if (activeCounts.sentCount === 0 && ownerBatch.queue_order < activeRow.queue_order) {
+              stmtSetBatchStatus.run('queued', null, activeRow.id);
+              stmtSetBatchStatus.run('active', null, ownerBatch.id);
+            } else {
+              stmtSetBatchStatus.run('queued', null, ownerBatch.id);
+            }
+          }
+          queueChanged = true;
+        }
+      }
+
       const revision = bumpRevision();
+      const queue = getQueueSummary();
 
       return {
         revision,
         item: updated,
-        activityEntry
+        queue,
+        batchAdvanced,
+        queueChanged,
+        batch: (batchAdvanced || queueChanged) ? getActiveBatch() : null,
+        activityEntry: advanceActivity || activityEntry
       };
     });
   }
 
-  function claimNextPending(preferredId) {
+  function claimNextPending(preferredId, targetBatchId) {
     return runTransaction(() => {
-      const batchRow = stmtGetBatch.get();
+      const batchRow = stmtGetActiveBatch.get();
       if (!batchRow) {
-        return { revision: getRevision(), item: null, activityEntry: null };
+        return {
+          revision: getRevision(),
+          item: null,
+          queue: getQueueSummary(),
+          batchAdvanced: false,
+          batch: null,
+          activityEntry: null
+        };
+      }
+
+      if (
+        targetBatchId !== undefined &&
+        targetBatchId !== null &&
+        Number(targetBatchId) !== batchRow.id
+      ) {
+        return {
+          revision: getRevision(),
+          item: null,
+          batchMismatch: true,
+          queue: getQueueSummary(),
+          batchAdvanced: false,
+          batch: getActiveBatch(),
+          activityEntry: null
+        };
       }
 
       let candidate = null;
@@ -414,7 +883,14 @@ function createStore(dbPath) {
         candidate = stmtFindNextPending.get(batchRow.id);
       }
       if (!candidate) {
-        return { revision: getRevision(), item: null, activityEntry: null };
+        return {
+          revision: getRevision(),
+          item: null,
+          queue: getQueueSummary(),
+          batchAdvanced: false,
+          batch: getActiveBatch(),
+          activityEntry: null
+        };
       }
 
       const now = new Date().toISOString();
@@ -425,12 +901,18 @@ function createStore(dbPath) {
         'item_sent',
         `${displayName} abierto y marcado como Enviado`
       );
+
+      const adv = maybeAutoAdvanceActiveBatch(batchRow.id);
       const revision = bumpRevision();
+      const queue = getQueueSummary();
 
       return {
         revision,
         item: updated,
-        activityEntry
+        queue,
+        batchAdvanced: Boolean(adv.advanced),
+        batch: adv.advanced ? getActiveBatch() : null,
+        activityEntry: adv.advanceActivity || activityEntry
       };
     });
   }
@@ -460,6 +942,7 @@ function createStore(dbPath) {
         revision,
         count,
         batch: getActiveBatch(),
+        queue: getQueueSummary(),
         activityEntry
       };
     });
@@ -496,6 +979,7 @@ function createStore(dbPath) {
         revision,
         variants: cleaned,
         batch: getActiveBatch(),
+        queue: getQueueSummary(),
         activityEntry
       };
     });
@@ -512,7 +996,13 @@ function createStore(dbPath) {
   return {
     dbPath: resolvedPath,
     getFullState,
-    replaceBatch,
+    getBatchById,
+    enqueueBatch,
+    replaceBatch: enqueueBatch,
+    deleteBatch,
+    activateBatch,
+    moveBatchInQueue,
+    clearCompletedBatches,
     clearBatch,
     updateItem,
     claimNextPending,

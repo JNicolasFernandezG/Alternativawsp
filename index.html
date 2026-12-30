@@ -42,12 +42,57 @@
       <!-- Error / info alert -->
       <div id="alertBanner" class="alert hidden" role="alert"></div>
 
-      <!-- Hidden file input shared by dropzone and reload button -->
-      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" hidden>
+      <!-- Hidden file input shared by dropzone and add-to-queue buttons -->
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple hidden>
+
+      <!-- Excel queue panel (visible whenever at least 1 batch is loaded) -->
+      <section id="queueSection" class="queue-card hidden" aria-label="Cola de archivos Excel">
+        <div class="queue-header">
+          <div class="queue-title-wrap">
+            <h2>Cola de archivos Excel</h2>
+            <span id="queueCountBadge" class="meta-chip">0 lotes</span>
+          </div>
+          <div class="queue-header-actions">
+            <button type="button" id="btnAddToQueue" class="btn btn-whatsapp btn-sm">+ Agregar Excel</button>
+            <button type="button" id="btnClearCompleted" class="btn btn-ghost btn-sm hidden">Limpiar completados</button>
+            <button type="button" id="btnClearQueue" class="btn btn-danger-ghost btn-sm hidden">Vaciar cola</button>
+          </div>
+        </div>
+
+        <div class="queue-indicators">
+          <div class="queue-indicator indicator-active">
+            <span class="indicator-label">
+              <span class="indicator-dot indicator-dot-active" aria-hidden="true"></span>
+              En ejecución
+            </span>
+            <strong id="queueRunningLabel" class="indicator-value">—</strong>
+          </div>
+          <div class="queue-indicator indicator-next">
+            <span class="indicator-label">
+              <span class="indicator-dot indicator-dot-next" aria-hidden="true"></span>
+              Siguiente
+            </span>
+            <strong id="queueNextLabel" class="indicator-value">Sin siguiente</strong>
+          </div>
+          <div class="queue-indicator indicator-waiting">
+            <span class="indicator-label">
+              <span class="indicator-dot indicator-dot-waiting" aria-hidden="true"></span>
+              En cola de espera
+            </span>
+            <strong id="queueWaitingLabel" class="indicator-value">0 en espera</strong>
+          </div>
+        </div>
+
+        <ul id="queueList" class="queue-list"></ul>
+
+        <div class="queue-drop-hint">
+          Tip: podés arrastrar y soltar uno o varios archivos <strong>.xlsx / .xls / .csv</strong> sobre este panel para sumarlos a la cola.
+        </div>
+      </section>
 
       <!-- Empty state / Upload dropzone -->
       <section id="uploadSection" class="upload-card">
-        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Seleccionar o arrastrar archivo Excel">
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Seleccionar o arrastrar uno o varios archivos Excel">
           <div class="dropzone-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
               <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -56,10 +101,10 @@
               <polyline points="9 15 12 12 15 15"></polyline>
             </svg>
           </div>
-          <h2>Arrastrá tu archivo Excel acá</h2>
-          <p>o <span class="link-like">hacé clic para elegirlo desde tu PC</span></p>
+          <h2>Arrastrá uno o varios archivos Excel acá</h2>
+          <p>o <span class="link-like">hacé clic para elegirlos desde tu PC</span> (se cargan en cola automáticamente)</p>
           <div class="dropzone-hints">
-            <span>Formatos: <strong>.xlsx</strong>, <strong>.xls</strong>, <strong>.csv</strong></span>
+            <span>Formatos: <strong>.xlsx</strong>, <strong>.xls</strong>, <strong>.csv</strong> · Podés subir varios juntos o sumar más después</span>
             <span>Columnas requeridas (en cualquier orden): <strong>apellido</strong>, <strong>nombre</strong>, <strong>telefono</strong></span>
             <span>Teléfonos de Argentina normalizados automáticamente a <strong>549...</strong></span>
           </div>
@@ -68,19 +113,29 @@
 
       <!-- Loaded batch workspace -->
       <section id="workspaceSection" class="workspace hidden">
+        <!-- Banner shown when previewing a batch different from the running one -->
+        <div id="previewBanner" class="preview-banner hidden" role="status">
+          <div id="previewBannerText" class="preview-banner-text"></div>
+          <div class="preview-banner-actions">
+            <button type="button" id="btnPreviewActivate" class="btn btn-whatsapp btn-sm hidden">Ejecutar ahora</button>
+            <button type="button" id="btnPreviewBack" class="btn btn-secondary btn-sm">Volver al lote en ejecución</button>
+          </div>
+        </div>
+
         <!-- File meta bar -->
         <div class="batch-bar">
           <div class="batch-meta">
             <div class="batch-title-row">
+              <span id="activeBatchRoleBadge" class="queue-badge queue-badge-active">En ejecución</span>
               <strong id="fileNameLabel">archivo.xlsx</strong>
               <span id="sheetNameBadge" class="meta-chip"></span>
             </div>
             <div id="detectedColsLabel" class="batch-sub"></div>
           </div>
           <div class="batch-actions">
-            <button type="button" id="btnReloadFile" class="btn btn-secondary btn-sm">Cargar otro Excel</button>
+            <button type="button" id="btnReloadFile" class="btn btn-secondary btn-sm">+ Agregar Excel</button>
             <button type="button" id="btnRerollPending" class="btn btn-ghost btn-sm" title="Volver a sortear variantes para los contactos pendientes">Re-sortear pendientes</button>
-            <button type="button" id="btnClearBatch" class="btn btn-danger-ghost btn-sm">Limpiar lista</button>
+            <button type="button" id="btnClearBatch" class="btn btn-danger-ghost btn-sm">Eliminar este lote</button>
           </div>
         </div>
 

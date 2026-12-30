@@ -561,6 +561,19 @@ async function handleApiRequest(req, res, pathname) {
     return;
   }
 
+  const batchGetMatch = pathname.match(/^\/api\/batches\/([0-9]+)$/);
+  if (batchGetMatch && req.method === 'GET') {
+    const batchId = Number.parseInt(batchGetMatch[1], 10);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      return sendEmpty(res, 400);
+    }
+    const batch = store.getBatchById(batchId);
+    if (!batch) {
+      return sendEmpty(res, 404);
+    }
+    return sendJson(res, 200, { ok: true, batch });
+  }
+
   // Endpoints de escritura: exigir protección anti-CSRF SameOrigin
   if (!isValidSameOrigin(req)) {
     return sendEmpty(res, 403);
@@ -578,7 +591,7 @@ async function handleApiRequest(req, res, pathname) {
       return sendJson(res, 400, { ok: false, error: 'El lote no contiene contactos.' });
     }
 
-    const result = store.replaceBatch(body);
+    const result = store.enqueueBatch(body);
     broadcastSse('state_refresh', {
       reason: 'batch_loaded',
       revision: result.revision,
@@ -588,7 +601,9 @@ async function handleApiRequest(req, res, pathname) {
     return sendJson(res, 200, {
       ok: true,
       revision: result.revision,
+      addedBatch: result.addedBatch,
       batch: result.batch,
+      queue: result.queue,
       activityEntry: result.activityEntry
     });
   }
@@ -604,6 +619,132 @@ async function handleApiRequest(req, res, pathname) {
     return sendJson(res, 200, {
       ok: true,
       revision: result.revision,
+      batch: result.batch,
+      queue: result.queue,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  if (pathname === '/api/batches/completed' && req.method === 'DELETE') {
+    const result = store.clearCompletedBatches();
+    if (result.deletedCount > 0) {
+      broadcastSse('state_refresh', {
+        reason: 'batch_cleared',
+        revision: result.revision,
+        activityEntry: result.activityEntry
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      deletedCount: result.deletedCount,
+      batch: result.batch,
+      queue: result.queue,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  const batchDeleteMatch = pathname.match(/^\/api\/batches\/([0-9]+)$/);
+  if (batchDeleteMatch && req.method === 'DELETE') {
+    const batchId = Number.parseInt(batchDeleteMatch[1], 10);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      return sendEmpty(res, 400);
+    }
+
+    const result = store.deleteBatch(batchId);
+    if (!result) {
+      return sendEmpty(res, 404);
+    }
+
+    broadcastSse('state_refresh', {
+      reason: 'batch_deleted',
+      revision: result.revision,
+      activityEntry: result.activityEntry
+    });
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      deletedId: result.deletedId,
+      promotedBatch: result.promotedBatch,
+      batch: result.batch,
+      queue: result.queue,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  const batchActivateMatch = pathname.match(/^\/api\/batches\/([0-9]+)\/activate$/);
+  if (batchActivateMatch && req.method === 'POST') {
+    const batchId = Number.parseInt(batchActivateMatch[1], 10);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      return sendEmpty(res, 400);
+    }
+
+    const result = store.activateBatch(batchId);
+    if (!result) {
+      return sendEmpty(res, 404);
+    }
+    if (result.completed) {
+      return sendJson(res, 400, { ok: false, error: 'El lote ya está completado.' });
+    }
+
+    if (!result.unchanged) {
+      broadcastSse('state_refresh', {
+        reason: 'batch_activated',
+        revision: result.revision,
+        activityEntry: result.activityEntry
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      batch: result.batch,
+      queue: result.queue,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  const batchMoveMatch = pathname.match(/^\/api\/batches\/([0-9]+)\/move$/);
+  if (batchMoveMatch && req.method === 'POST') {
+    const batchId = Number.parseInt(batchMoveMatch[1], 10);
+    if (!Number.isInteger(batchId) || batchId <= 0) {
+      return sendEmpty(res, 400);
+    }
+
+    let body;
+    try {
+      body = await readJsonBody(req, 4096);
+    } catch (_) {
+      return sendEmpty(res, 400);
+    }
+
+    const direction = body && (body.direction === 'up' || body.direction === 'down')
+      ? body.direction
+      : null;
+    if (!direction) {
+      return sendJson(res, 400, { ok: false, error: 'Dirección inválida (usar up o down).' });
+    }
+
+    const result = store.moveBatchInQueue(batchId, direction);
+    if (result.notQueued) {
+      return sendJson(res, 400, { ok: false, error: 'Solo se pueden reordenar lotes en cola de espera.' });
+    }
+
+    if (!result.unchanged) {
+      broadcastSse('state_refresh', {
+        reason: 'batch_reordered',
+        revision: result.revision,
+        activityEntry: result.activityEntry
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      batch: result.batch,
+      queue: result.queue,
       activityEntry: result.activityEntry
     });
   }
@@ -632,6 +773,7 @@ async function handleApiRequest(req, res, pathname) {
       revision: result.revision,
       count: result.count,
       batch: result.batch,
+      queue: result.queue,
       activityEntry: result.activityEntry
     });
   }
@@ -644,11 +786,18 @@ async function handleApiRequest(req, res, pathname) {
       return sendEmpty(res, 400);
     }
 
-    const result = store.claimNextPending(body && body.preferredId);
-    if (result.item) {
+    const result = store.claimNextPending(body && body.preferredId, body && body.batchId);
+    if (result.batchAdvanced) {
+      broadcastSse('state_refresh', {
+        reason: 'batch_advanced',
+        revision: result.revision,
+        activityEntry: result.activityEntry
+      });
+    } else if (result.item) {
       broadcastSse('item_updated', {
         revision: result.revision,
         item: result.item,
+        queue: result.queue,
         activityEntry: result.activityEntry
       });
     }
@@ -657,6 +806,10 @@ async function handleApiRequest(req, res, pathname) {
       ok: true,
       revision: result.revision,
       item: result.item,
+      queue: result.queue,
+      batchAdvanced: Boolean(result.batchAdvanced),
+      batchMismatch: Boolean(result.batchMismatch),
+      batch: result.batch,
       activityEntry: result.activityEntry
     });
   }
@@ -685,10 +838,17 @@ async function handleApiRequest(req, res, pathname) {
       return sendJson(res, 400, { ok: false, error: 'Contacto con teléfono inválido.' });
     }
 
-    if (result.activityEntry) {
+    if (result.batchAdvanced || result.queueChanged) {
+      broadcastSse('state_refresh', {
+        reason: result.batchAdvanced ? 'batch_advanced' : 'queue_updated',
+        revision: result.revision,
+        activityEntry: result.activityEntry
+      });
+    } else if (result.activityEntry) {
       broadcastSse('item_updated', {
         revision: result.revision,
         item: result.item,
+        queue: result.queue,
         activityEntry: result.activityEntry
       });
     }
@@ -697,6 +857,10 @@ async function handleApiRequest(req, res, pathname) {
       ok: true,
       revision: result.revision,
       item: result.item,
+      queue: result.queue,
+      batchAdvanced: Boolean(result.batchAdvanced),
+      queueChanged: Boolean(result.queueChanged),
+      batch: result.batch,
       activityEntry: result.activityEntry
     });
   }
@@ -725,6 +889,7 @@ async function handleApiRequest(req, res, pathname) {
       revision: result.revision,
       variants: result.variants,
       batch: result.batch,
+      queue: result.queue,
       activityEntry: result.activityEntry
     });
   }
