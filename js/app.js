@@ -3337,6 +3337,12 @@
   }
 
   // Initial render
+  if (window.location.protocol === 'file:') {
+    var manageQueueLink = document.getElementById('linkManageQueue');
+    if (manageQueueLink) {
+      manageQueueLink.setAttribute('href', 'cola.html');
+    }
+  }
   reconcileLocalQueue();
   renderAll();
   syncAdbPolling();

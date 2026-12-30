@@ -111,13 +111,12 @@ function isSuspiciousRequest(rawUrl, pathname) {
 // Lista explícita de archivos servibles (evita exponer .env, server/, Dockerfile, etc.)
 const ASSET_MANIFEST = [
   { url: '/login', file: 'login.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: true },
-  { url: '/styles.css', file: 'styles.css', type: 'text/css; charset=utf-8', cache: 'public, max-age=3600', isPublic: true },
-  { url: '/js/login.js', file: 'js/login.js', type: 'application/javascript; charset=utf-8', cache: 'public, max-age=3600', isPublic: true },
+  { url: '/styles.css', file: 'styles.css', type: 'text/css; charset=utf-8', cache: 'public, no-cache', isPublic: true },
+  { url: '/js/login.js', file: 'js/login.js', type: 'application/javascript; charset=utf-8', cache: 'public, no-cache', isPublic: true },
 
   { url: '/', file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
-  { url: '/index.html', file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
+  { url: '/index', file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
   { url: '/cola', file: 'cola.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
-  { url: '/cola.html', file: 'cola.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
   { url: '/js/templates.js', file: 'js/templates.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
   { url: '/js/phone.js', file: 'js/phone.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
   { url: '/js/excel.js', file: 'js/excel.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
@@ -126,14 +125,26 @@ const ASSET_MANIFEST = [
   { url: '/vendor/xlsx.full.min.js', file: 'vendor/xlsx.full.min.js', type: 'application/javascript; charset=utf-8', cache: 'private, max-age=604800', isPublic: false }
 ];
 
+// Redirecciones limpias para quitar ".html" y barras finales en las URLs de las vistas
+const CLEAN_URL_REDIRECTS = new Map([
+  ['/index.html', '/'],
+  ['/index/', '/'],
+  ['/cola.html', '/cola'],
+  ['/cola/', '/cola'],
+  ['/login.html', '/login'],
+  ['/login/', '/login']
+]);
+
 const ASSETS = new Map();
 for (const entry of ASSET_MANIFEST) {
   const fullPath = path.join(ROOT_DIR, entry.file);
   const raw = fs.readFileSync(fullPath);
   const gzip = raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
+  const etag = '"' + crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16) + '"';
   ASSETS.set(entry.url, {
     raw,
     gzip,
+    etag,
     contentType: entry.type,
     cacheControl: entry.cache,
     isPublic: entry.isPublic
@@ -419,16 +430,30 @@ function sendRedirect(res, location, extraHeaders) {
 }
 
 function sendAsset(req, res, asset) {
+  const headers = {
+    ...SECURITY_HEADERS,
+    'Content-Type': asset.contentType,
+    'Cache-Control': asset.cacheControl
+  };
+
+  if (asset.etag && asset.cacheControl !== 'no-store') {
+    headers.ETag = asset.etag;
+    const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+    if (ifNoneMatch === asset.etag || ifNoneMatch === `W/${asset.etag}`) {
+      if (asset.gzip) {
+        headers.Vary = 'Accept-Encoding';
+      }
+      res.writeHead(304, headers);
+      res.end();
+      return;
+    }
+  }
+
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
   const useGzip = Boolean(asset.gzip) && /\bgzip\b/i.test(acceptEncoding);
   const body = useGzip ? asset.gzip : asset.raw;
 
-  const headers = {
-    ...SECURITY_HEADERS,
-    'Content-Type': asset.contentType,
-    'Cache-Control': asset.cacheControl,
-    'Content-Length': body.length
-  };
+  headers['Content-Length'] = body.length;
   if (asset.gzip) {
     headers.Vary = 'Accept-Encoding';
   }
@@ -445,7 +470,7 @@ function sendAsset(req, res, asset) {
 }
 
 function wantsHtml(req, pathname) {
-  if (pathname === '/' || pathname === '/index.html' || pathname === '/cola' || pathname === '/cola.html') return true;
+  if (pathname === '/' || pathname === '/index' || pathname === '/cola') return true;
   const accept = String(req.headers.accept || '');
   return accept.includes('text/html');
 }
@@ -1042,6 +1067,12 @@ const server = http.createServer((req, res) => {
 
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return sendEmpty(res, 404);
+    }
+
+    // Normalizar URLs sin ".html" (ej: /cola.html -> /cola, /index.html -> /)
+    const cleanTarget = CLEAN_URL_REDIRECTS.get(pathname);
+    if (cleanTarget) {
+      return sendRedirect(res, cleanTarget);
     }
 
     // Si ya inició sesión y entra a /login, redirigir al panel principal

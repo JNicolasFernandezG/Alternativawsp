@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Asistodo · Generador wa.me</title>
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=wa-dark-2">
 </head>
 <body>
   <div class="app-shell">
@@ -39,7 +39,7 @@
       <!-- Hidden file input shared by dropzone and add-to-queue buttons -->
       <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple hidden>
 
-      <!-- Compact Excel queue summary strip (full management lives in cola.html) -->
+      <!-- Compact Excel queue summary strip (full management lives in /cola) -->
       <section id="queueSection" class="queue-card queue-card-compact hidden" aria-label="Resumen de cola de archivos Excel">
         <div class="queue-header">
           <div class="queue-title-wrap">
@@ -48,7 +48,7 @@
           </div>
           <div class="queue-header-actions">
             <button type="button" id="btnAddToQueue" class="btn btn-whatsapp btn-sm">+ Agregar Excel</button>
-            <a href="cola.html" class="btn btn-secondary btn-sm">Gestionar cola y prioridades →</a>
+            <a id="linkManageQueue" href="/cola" class="btn btn-secondary btn-sm">Gestionar cola y prioridades →</a>
           </div>
         </div>
 
