@@ -26,12 +26,6 @@
           <span class="live-dot" aria-hidden="true"></span>
           <span id="liveBadgeText">En vivo</span>
         </span>
-        <a href="cola.html" id="btnOpenQueuePage" class="btn btn-secondary">
-          Cola de lotes (<span id="queueNavCount">0</span>)
-        </a>
-        <button type="button" id="btnOpenTemplates" class="btn btn-secondary">
-          Variantes (<span id="variantCountBadge">100</span>)
-        </button>
         <button type="button" id="btnLogout" class="btn btn-danger-ghost hidden">
           Cerrar sesión
         </button>
@@ -115,23 +109,6 @@
           </div>
         </div>
 
-        <!-- File meta bar -->
-        <div class="batch-bar">
-          <div class="batch-meta">
-            <div class="batch-title-row">
-              <span id="activeBatchRoleBadge" class="queue-badge queue-badge-active">En ejecución</span>
-              <strong id="fileNameLabel">archivo.xlsx</strong>
-              <span id="sheetNameBadge" class="meta-chip"></span>
-            </div>
-            <div id="detectedColsLabel" class="batch-sub"></div>
-          </div>
-          <div class="batch-actions">
-            <button type="button" id="btnReloadFile" class="btn btn-secondary btn-sm">+ Agregar Excel</button>
-            <button type="button" id="btnRerollPending" class="btn btn-ghost btn-sm" title="Volver a sortear variantes para los contactos pendientes">Re-sortear pendientes</button>
-            <button type="button" id="btnClearBatch" class="btn btn-danger-ghost btn-sm">Eliminar este lote</button>
-          </div>
-        </div>
-
         <!-- Stats + progress -->
         <div class="stats-grid">
           <div class="stat-card">
@@ -161,10 +138,15 @@
 
         <!-- Controls bar -->
         <div class="controls-bar">
-          <div class="filter-group" role="tablist" aria-label="Filtrar contactos">
-            <button type="button" class="filter-pill active" data-filter="all">Todos</button>
-            <button type="button" class="filter-pill" data-filter="pending">Pendientes</button>
-            <button type="button" class="filter-pill" data-filter="sent">Enviados</button>
+          <div class="controls-left">
+            <div class="filter-group" role="tablist" aria-label="Filtrar contactos">
+              <button type="button" class="filter-pill active" data-filter="all">Todos</button>
+              <button type="button" class="filter-pill" data-filter="pending">Pendientes</button>
+              <button type="button" class="filter-pill" data-filter="sent">Enviados</button>
+            </div>
+            <button type="button" id="btnRerollPending" class="btn btn-secondary btn-sm" title="Volver a sortear variantes para los contactos pendientes">
+              Re-sortear mensajes
+            </button>
           </div>
 
           <div class="controls-right">

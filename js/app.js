@@ -67,7 +67,6 @@
     workspaceSection: document.getElementById('workspaceSection'),
 
     queueSection: document.getElementById('queueSection'),
-    queueNavCount: document.getElementById('queueNavCount'),
     queueCountBadge: document.getElementById('queueCountBadge'),
     btnAddToQueue: document.getElementById('btnAddToQueue'),
     queueRunningLabel: document.getElementById('queueRunningLabel'),
@@ -81,11 +80,6 @@
 
     liveBadge: document.getElementById('liveBadge'),
     liveBadgeText: document.getElementById('liveBadgeText'),
-
-    activeBatchRoleBadge: document.getElementById('activeBatchRoleBadge'),
-    fileNameLabel: document.getElementById('fileNameLabel'),
-    sheetNameBadge: document.getElementById('sheetNameBadge'),
-    detectedColsLabel: document.getElementById('detectedColsLabel'),
 
     statTotal: document.getElementById('statTotal'),
     statPending: document.getElementById('statPending'),
@@ -115,12 +109,8 @@
     activityLatestText: document.getElementById('activityLatestText'),
     activityList: document.getElementById('activityList'),
 
-    btnOpenTemplates: document.getElementById('btnOpenTemplates'),
     btnLogout: document.getElementById('btnLogout'),
-    variantCountBadge: document.getElementById('variantCountBadge'),
-    btnReloadFile: document.getElementById('btnReloadFile'),
     btnRerollPending: document.getElementById('btnRerollPending'),
-    btnClearBatch: document.getElementById('btnClearBatch'),
 
     templatesModal: document.getElementById('templatesModal'),
     templatesTextarea: document.getElementById('templatesTextarea'),
@@ -2334,9 +2324,6 @@
 
   function renderQueue() {
     var queue = Array.isArray(state.queue) ? state.queue : [];
-    if (el.queueNavCount) {
-      el.queueNavCount.textContent = String(queue.length);
-    }
     if (!el.queueSection) return;
     if (queue.length === 0) {
       el.queueSection.classList.add('hidden');
@@ -2921,7 +2908,6 @@
   }
 
   function renderAll() {
-    el.variantCountBadge.textContent = String(state.variants.length);
     if (el.openModeSelect) {
       el.openModeSelect.value = state.openMode;
     }
@@ -2943,11 +2929,6 @@
     var roleMeta = getQueueRoleMeta(displayedEntry);
     var viewingActive = isViewingActiveBatch();
 
-    if (el.activeBatchRoleBadge) {
-      el.activeBatchRoleBadge.className = 'queue-badge ' + roleMeta.cls;
-      el.activeBatchRoleBadge.textContent = roleMeta.text;
-    }
-
     if (el.previewBanner) {
       if (!viewingActive) {
         el.previewBanner.classList.remove('hidden');
@@ -2967,15 +2948,6 @@
         el.previewBanner.classList.add('hidden');
       }
     }
-
-    el.fileNameLabel.textContent = displayed.fileName;
-    el.sheetNameBadge.textContent = 'Hoja: ' + displayed.sheetName;
-
-    var cols = displayed.detectedColumns || {};
-    el.detectedColsLabel.textContent =
-      'Columnas detectadas → Nombre: "' + (cols.nombre || 'nombre') +
-      '" · Apellido: "' + (cols.apellido || 'apellido') +
-      '" · Teléfono: "' + (cols.telefono || 'telefono') + '"';
 
     renderStats();
     renderFilterPills();
@@ -3152,10 +3124,6 @@
     }
   });
 
-  el.btnReloadFile.addEventListener('click', function () {
-    el.fileInput.click();
-  });
-
   if (el.btnAddToQueue) {
     el.btnAddToQueue.addEventListener('click', function () {
       el.fileInput.click();
@@ -3190,12 +3158,6 @@
   }
 
   el.btnRerollPending.addEventListener('click', rerollAllPending);
-
-  el.btnClearBatch.addEventListener('click', function () {
-    var displayed = getDisplayedBatch();
-    if (!displayed) return;
-    deleteBatchById(displayed.id);
-  });
 
   el.btnOpenNext.addEventListener('click', openNextPending);
 
@@ -3272,7 +3234,6 @@
   });
 
   // Modal events
-  el.btnOpenTemplates.addEventListener('click', openTemplatesModal);
   el.btnCloseModal.addEventListener('click', closeTemplatesModal);
   el.btnCancelModal.addEventListener('click', closeTemplatesModal);
   el.btnSaveTemplates.addEventListener('click', saveTemplatesFromModal);
