@@ -59,6 +59,7 @@
     completedQueueList: document.getElementById('completedQueueList'),
 
     uploadResultModal: document.getElementById('uploadResultModal'),
+    uploadSuccessAnim: document.getElementById('uploadSuccessAnim'),
     uploadModalTitle: document.getElementById('uploadModalTitle'),
     uploadModalSubtitle: document.getElementById('uploadModalSubtitle'),
     btnCloseUploadModal: document.getElementById('btnCloseUploadModal'),
@@ -1404,6 +1405,9 @@
   function closeUploadResultModal() {
     if (!el.uploadResultModal) return;
     el.uploadResultModal.classList.add('hidden');
+    if (el.uploadSuccessAnim) {
+      el.uploadSuccessAnim.classList.remove('is-animating');
+    }
     currentUploadReport = null;
   }
 
@@ -1528,27 +1532,34 @@
     }
 
     el.uploadSummaryChips.innerHTML = '';
-    var chips = [
-      { cls: 'upload-chip upload-chip-ok', text: '✓ ' + report.totalContacts + ' contactos cargados' },
-      { cls: 'upload-chip upload-chip-ok', text: '✓ ' + report.validContacts + ' válidos para WhatsApp' }
+    var kpis = [
+      { cls: 'upload-kpi-card', label: 'Contactos cargados', value: report.totalContacts },
+      { cls: 'upload-kpi-card kpi-ok', label: 'Válidos WhatsApp', value: report.validContacts },
+      {
+        cls: report.modifiedEntries.length > 0 ? 'upload-kpi-card kpi-mod' : 'upload-kpi-card',
+        label: 'Números modificados',
+        value: report.modifiedEntries.length
+      }
     ];
-    if (report.modifiedEntries.length > 0) {
-      chips.push({
-        cls: 'upload-chip upload-chip-mod',
-        text: '⚙ ' + report.modifiedEntries.length + (report.modifiedEntries.length === 1 ? ' número modificado' : ' números modificados')
-      });
-    }
     if (report.invalidEntries.length > 0) {
-      chips.push({
-        cls: 'upload-chip upload-chip-err',
-        text: '⚠ ' + report.invalidEntries.length + (report.invalidEntries.length === 1 ? ' irrecuperable' : ' irrecuperables')
+      kpis.push({
+        cls: 'upload-kpi-card kpi-err',
+        label: 'Irrecuperables',
+        value: report.invalidEntries.length
       });
     }
-    chips.forEach(function (c) {
-      var span = document.createElement('span');
-      span.className = c.cls;
-      span.textContent = c.text;
-      el.uploadSummaryChips.appendChild(span);
+    kpis.forEach(function (k) {
+      var card = document.createElement('div');
+      card.className = k.cls;
+      var lbl = document.createElement('span');
+      lbl.className = 'kpi-label';
+      lbl.textContent = k.label;
+      var val = document.createElement('strong');
+      val.className = 'kpi-value';
+      val.textContent = String(k.value);
+      card.appendChild(lbl);
+      card.appendChild(val);
+      el.uploadSummaryChips.appendChild(card);
     });
 
     var hasModified = report.modifiedEntries.length > 0;
@@ -1576,6 +1587,11 @@
     }
 
     el.uploadResultModal.classList.remove('hidden');
+    if (el.uploadSuccessAnim) {
+      el.uploadSuccessAnim.classList.remove('is-animating');
+      void el.uploadSuccessAnim.offsetWidth;
+      el.uploadSuccessAnim.classList.add('is-animating');
+    }
     if (el.btnAcceptUploadModal) {
       el.btnAcceptUploadModal.focus();
     }

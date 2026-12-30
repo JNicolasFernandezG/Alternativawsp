@@ -149,31 +149,47 @@
   </div>
 
   <!-- Modal de resultado de carga de Excel -->
-  <div id="uploadResultModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+  <div id="uploadResultModal" class="modal-backdrop upload-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
     <div class="modal-card upload-result-modal-card">
-      <div class="modal-header upload-modal-header">
-        <div class="upload-modal-title-wrap">
-          <div class="upload-success-icon" aria-hidden="true">✓</div>
-          <div>
-            <h2 id="uploadModalTitle">Carga exitosa</h2>
-            <p id="uploadModalSubtitle" class="modal-sub"></p>
-          </div>
+      <div class="upload-modal-hero">
+        <button type="button" id="btnCloseUploadModal" class="icon-btn upload-modal-close" aria-label="Cerrar">&times;</button>
+
+        <div id="uploadSuccessAnim" class="success-check-wrap" aria-hidden="true">
+          <span class="success-ring-pulse"></span>
+          <span class="success-ring-pulse success-ring-pulse-2"></span>
+          <span class="success-sparkle sp-1"></span>
+          <span class="success-sparkle sp-2"></span>
+          <span class="success-sparkle sp-3"></span>
+          <span class="success-sparkle sp-4"></span>
+          <svg class="success-check-svg" viewBox="0 0 64 64" width="68" height="68" fill="none">
+            <circle class="success-check-bg" cx="32" cy="32" r="28"></circle>
+            <circle class="success-check-circle" cx="32" cy="32" r="28"></circle>
+            <path class="success-check-mark" d="M20 33.5L28.5 42L45 24"></path>
+          </svg>
         </div>
-        <button type="button" id="btnCloseUploadModal" class="icon-btn" aria-label="Cerrar">&times;</button>
+
+        <div class="upload-hero-copy">
+          <span class="upload-hero-eyebrow">Proceso completado</span>
+          <h2 id="uploadModalTitle">Carga exitosa</h2>
+          <p id="uploadModalSubtitle" class="upload-hero-subtitle"></p>
+        </div>
       </div>
 
       <div class="upload-modal-body">
-        <div id="uploadSummaryChips" class="upload-summary-chips"></div>
+        <div id="uploadSummaryChips" class="upload-kpi-grid"></div>
 
         <div id="uploadAllCleanBox" class="upload-clean-box hidden">
-          Todos los números telefónicos ya respetaban el formato canónico <strong>549...</strong> sin requerir modificaciones.
+          <strong>Validación impecable:</strong> todos los números telefónicos ya respetaban el formato canónico <code>549...</code> sin requerir modificaciones.
         </div>
 
         <div id="uploadDiffNotice" class="upload-diff-notice hidden">
-          <strong id="uploadDiffHeading">Números erróneos encontrados y modificados por estandarización heurística</strong>
-          <p id="uploadDiffDesc">
-            Conforme a las reglas de normalización telefónica vigentes (<code>549 + característica + abonado</code>), ante las anomalías de formato detectadas en el Excel original se procedió automáticamente a la reconversión de cada número para habilitar su envío por WhatsApp:
-          </p>
+          <div class="upload-notice-icon" aria-hidden="true">✦</div>
+          <div class="upload-notice-copy">
+            <strong id="uploadDiffHeading">Números erróneos encontrados y modificados mediante estandarización heurística</strong>
+            <p id="uploadDiffDesc">
+              Conforme a las reglas de depuración y homologación telefónica vigentes (<code>549 + característica + abonado</code>), ante las irregularidades detectadas en el archivo original se procedió automáticamente a la reconversión de cada número para habilitar su envío por WhatsApp:
+            </p>
+          </div>
         </div>
 
         <div id="uploadDiffTabs" class="upload-diff-tabs hidden" role="tablist" aria-label="Detalle de números detectados">
@@ -200,8 +216,8 @@
         </div>
       </div>
 
-      <div class="modal-footer">
-        <button type="button" id="btnAcceptUploadModal" class="btn btn-whatsapp">Entendido</button>
+      <div class="modal-footer upload-modal-footer">
+        <button type="button" id="btnAcceptUploadModal" class="btn btn-whatsapp upload-modal-cta">Entendido</button>
       </div>
     </div>
   </div>
