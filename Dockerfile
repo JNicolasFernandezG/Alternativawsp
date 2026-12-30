@@ -5,7 +5,7 @@ RUN addgroup -S appgroup \
 
 WORKDIR /app
 
-COPY index.html login.html styles.css ./
+COPY index.html cola.html login.html styles.css ./
 COPY js/ ./js/
 COPY vendor/ ./vendor/
 COPY server/ ./server/
