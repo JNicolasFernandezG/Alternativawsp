@@ -148,6 +148,64 @@
     </main>
   </div>
 
+  <!-- Modal de resultado de carga de Excel -->
+  <div id="uploadResultModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="uploadModalTitle">
+    <div class="modal-card upload-result-modal-card">
+      <div class="modal-header upload-modal-header">
+        <div class="upload-modal-title-wrap">
+          <div class="upload-success-icon" aria-hidden="true">✓</div>
+          <div>
+            <h2 id="uploadModalTitle">Carga exitosa</h2>
+            <p id="uploadModalSubtitle" class="modal-sub"></p>
+          </div>
+        </div>
+        <button type="button" id="btnCloseUploadModal" class="icon-btn" aria-label="Cerrar">&times;</button>
+      </div>
+
+      <div class="upload-modal-body">
+        <div id="uploadSummaryChips" class="upload-summary-chips"></div>
+
+        <div id="uploadAllCleanBox" class="upload-clean-box hidden">
+          Todos los números telefónicos ya respetaban el formato canónico <strong>549...</strong> sin requerir modificaciones.
+        </div>
+
+        <div id="uploadDiffNotice" class="upload-diff-notice hidden">
+          <strong id="uploadDiffHeading">Números erróneos encontrados y modificados por estandarización heurística</strong>
+          <p id="uploadDiffDesc">
+            Conforme a las reglas de normalización telefónica vigentes (<code>549 + característica + abonado</code>), ante las anomalías de formato detectadas en el Excel original se procedió automáticamente a la reconversión de cada número para habilitar su envío por WhatsApp:
+          </p>
+        </div>
+
+        <div id="uploadDiffTabs" class="upload-diff-tabs hidden" role="tablist" aria-label="Detalle de números detectados">
+          <button type="button" id="tabModifiedPhones" class="filter-pill active" data-upload-tab="modified">
+            Modificados (<span id="tabModifiedCount">0</span>)
+          </button>
+          <button type="button" id="tabInvalidPhones" class="filter-pill" data-upload-tab="invalid">
+            Irrecuperables (<span id="tabInvalidCount">0</span>)
+          </button>
+        </div>
+
+        <div id="uploadDiffTableWrap" class="upload-diff-scroll hidden">
+          <table class="upload-diff-table">
+            <thead>
+              <tr>
+                <th>Fila / Contacto</th>
+                <th>Número original (como estaba)</th>
+                <th class="col-arrow" aria-hidden="true">→</th>
+                <th>Número modificado (como quedó)</th>
+              </tr>
+            </thead>
+            <tbody id="uploadDiffTbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="btnAcceptUploadModal" class="btn btn-whatsapp">Entendido</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
   <script src="vendor/xlsx.full.min.js"></script>

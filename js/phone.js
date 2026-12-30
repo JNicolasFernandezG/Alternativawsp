@@ -80,30 +80,39 @@
   }
 
   function normalizeSingleCandidate(rawCandidate) {
-    var digits = String(rawCandidate || '').replace(/\D+/g, '');
+    var rawDigits = String(rawCandidate || '').replace(/\D+/g, '');
+    var digits = rawDigits;
     if (!digits) {
-      return { valid: false, normalized: '', reason: 'Teléfono vacío' };
+      return { valid: false, normalized: '', modified: false, modificationSummary: '', reason: 'Teléfono vacío' };
     }
 
     var notes = [];
+    var auditNotes = [];
 
     // Strip international exit prefix 00 (e.g. 00549..., 0011...)
     if (digits.indexOf('00') === 0 && digits.length >= 12) {
       digits = digits.slice(2);
+      auditNotes.push('Se suprimió prefijo internacional 00');
     }
 
     var national = digits;
     var hadCountryPrefix = false;
+    var hadMobile9AfterCountry = false;
+    var countryStripCount = 0;
 
     // Strip Argentine country code (even if duplicated like 549549...)
     while (national.length >= 12 && (national.indexOf('549') === 0 || national.indexOf('54') === 0)) {
       if (national.indexOf('549') === 0 && national.length >= 13) {
         hadCountryPrefix = true;
+        hadMobile9AfterCountry = true;
+        countryStripCount += 1;
         national = national.slice(3);
       } else if (national.indexOf('54') === 0 && national.length >= 12) {
         hadCountryPrefix = true;
+        countryStripCount += 1;
         national = national.slice(2);
         if (national[0] === '9' && national.length >= 11) {
+          hadMobile9AfterCountry = true;
           national = national.slice(1);
         }
       } else {
@@ -111,20 +120,35 @@
       }
     }
 
+    if (countryStripCount > 1) {
+      auditNotes.push('Se depuró código de país 54 duplicado');
+    }
+
     // Strip leading trunk 0(s) (e.g. 011..., 02224..., 0351...)
+    var strippedZero = false;
     while (national[0] === '0' && national.length > 8) {
       national = national.slice(1);
+      strippedZero = true;
+    }
+    if (strippedZero) {
+      auditNotes.push('Se eliminó 0 inicial de larga distancia');
     }
 
     // Strip stray mobile "9" pasted without "54" (e.g. 91168776564, 92224456789)
     if (national.length >= 11 && national[0] === '9' &&
         (national[1] === '1' || national[1] === '2' || national[1] === '3')) {
       national = national.slice(1);
+      auditNotes.push('Se corrigió 9 inicial sin código de país');
     }
 
     // Strip leading trunk 0 again in case input was 9011...
+    var strippedZeroAfter9 = false;
     while (national[0] === '0' && national.length > 8) {
       national = national.slice(1);
+      strippedZeroAfter9 = true;
+    }
+    if (strippedZeroAfter9 && !strippedZero) {
+      auditNotes.push('Se eliminó 0 inicial tras prefijo móvil');
     }
 
     // Check duplicated area codes (e.g. 0111168776564 -> 111168776564 -> 1168776564)
@@ -133,6 +157,7 @@
       if (dupCheck.note) {
         national = dupCheck.value;
         notes.push(dupCheck.note);
+        auditNotes.push(dupCheck.note);
       }
     }
 
@@ -140,6 +165,7 @@
     if (national.length === 10 && national.indexOf('15') === 0) {
       national = '11' + national.slice(2);
       notes.push('Se reemplazó 15 inicial por 11');
+      auditNotes.push('Se reemplazó 15 inicial por característica 11');
     }
 
     // Strip "15" placed right after area code (12 digits -> 10 digits)
@@ -147,6 +173,7 @@
       var res15 = stripEmbedded15(national);
       if (res15.stripped) {
         national = res15.value;
+        auditNotes.push('Se eliminó 15 intermedio');
       }
     }
 
@@ -154,13 +181,27 @@
     if (!hadCountryPrefix && national.length === 8) {
       national = '11' + national;
       notes.push('Se asumió característica 11 (AMBA)');
+      auditNotes.push('Se asumió característica 11 (AMBA)');
     }
 
     // Standard Argentine mobile has 10 national digits (area + subscriber)
     if (national.length === 10 && (national[0] === '1' || national[0] === '2' || national[0] === '3')) {
+      var normalized = '549' + national;
+      var modified = rawDigits !== normalized;
+      if (modified && auditNotes.length === 0) {
+        if (!hadCountryPrefix) {
+          auditNotes.push('Se incorporó prefijo móvil internacional 549');
+        } else if (!hadMobile9AfterCountry) {
+          auditNotes.push('Se intercaló dígito móvil 9 tras código 54');
+        } else {
+          auditNotes.push('Se reestructuró al estándar internacional 549');
+        }
+      }
       return {
         valid: true,
-        normalized: '549' + national,
+        normalized: normalized,
+        modified: modified,
+        modificationSummary: auditNotes.join(' · '),
         note: notes.join(' · ')
       };
     }
@@ -168,14 +209,16 @@
     return {
       valid: false,
       normalized: '',
-      reason: 'Formato no reconocido (' + digits.length + ' dígitos)'
+      modified: false,
+      modificationSummary: '',
+      reason: 'Formato no reconocido (' + rawDigits.length + ' dígitos)'
     };
   }
 
   function normalizeArgentinaPhone(rawValue) {
     var raw = rawValue === null || rawValue === undefined ? '' : String(rawValue).trim();
     if (!raw) {
-      return { valid: false, normalized: '', raw: '', reason: 'Sin teléfono' };
+      return { valid: false, normalized: '', raw: '', modified: false, modificationSummary: '', reason: 'Sin teléfono' };
     }
 
     // If cell contains multiple numbers separated by /, ;, , or newline, pick first valid
@@ -187,10 +230,15 @@
       for (var i = 0; i < parts.length; i++) {
         var attempt = normalizeSingleCandidate(parts[i]);
         if (attempt.valid) {
+          var multiSummary = attempt.modificationSummary
+            ? ('Múltiples números (se tomó el primero válido) · ' + attempt.modificationSummary)
+            : 'Múltiples números en celda: se tomó el primero válido';
           return {
             valid: true,
             normalized: attempt.normalized,
             raw: raw,
+            modified: true,
+            modificationSummary: multiSummary,
             note: attempt.note || 'Se tomó el primer número válido'
           };
         }
@@ -202,6 +250,8 @@
       valid: single.valid,
       normalized: single.normalized,
       raw: raw,
+      modified: Boolean(single.modified),
+      modificationSummary: single.modificationSummary || '',
       note: single.note || '',
       reason: single.reason || ''
     };

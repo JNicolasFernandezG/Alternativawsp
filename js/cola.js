@@ -58,8 +58,28 @@
     btnClearCompleted: document.getElementById('btnClearCompleted'),
     completedQueueList: document.getElementById('completedQueueList'),
 
+    uploadResultModal: document.getElementById('uploadResultModal'),
+    uploadModalTitle: document.getElementById('uploadModalTitle'),
+    uploadModalSubtitle: document.getElementById('uploadModalSubtitle'),
+    btnCloseUploadModal: document.getElementById('btnCloseUploadModal'),
+    btnAcceptUploadModal: document.getElementById('btnAcceptUploadModal'),
+    uploadSummaryChips: document.getElementById('uploadSummaryChips'),
+    uploadAllCleanBox: document.getElementById('uploadAllCleanBox'),
+    uploadDiffNotice: document.getElementById('uploadDiffNotice'),
+    uploadDiffHeading: document.getElementById('uploadDiffHeading'),
+    uploadDiffDesc: document.getElementById('uploadDiffDesc'),
+    uploadDiffTabs: document.getElementById('uploadDiffTabs'),
+    tabModifiedPhones: document.getElementById('tabModifiedPhones'),
+    tabInvalidPhones: document.getElementById('tabInvalidPhones'),
+    tabModifiedCount: document.getElementById('tabModifiedCount'),
+    tabInvalidCount: document.getElementById('tabInvalidCount'),
+    uploadDiffTableWrap: document.getElementById('uploadDiffTableWrap'),
+    uploadDiffTbody: document.getElementById('uploadDiffTbody'),
+
     toast: document.getElementById('toast')
   };
+
+  var currentUploadReport = null;
 
   function loadStoredVariants() {
     try {
@@ -364,13 +384,37 @@
     };
   }
 
-  function buildContactItem(rawContact, index, prevVariantIndex, batchUid) {
+  function buildContactItem(rawContact, index, prevVariantIndex, batchUid, auditCollector) {
     var phoneInfo = Phone.normalizeArgentinaPhone(rawContact.telefonoRaw);
     var variantIndex = Templates.pickRandomIndex(state.variants.length, prevVariantIndex);
     var template = state.variants[variantIndex] || '';
     var message = Templates.renderMessage(template, rawContact, state.nameOrder);
     var waUrl = phoneInfo.valid ? Templates.buildWaMeUrl(phoneInfo.normalized, message) : '';
     var uid = batchUid || (Date.now() + '_' + Math.floor(Math.random() * 100000));
+
+    if (auditCollector) {
+      if (phoneInfo.valid && phoneInfo.modified) {
+        auditCollector.modified.push({
+          fileName: auditCollector.fileName,
+          excelRow: rawContact.excelRow,
+          nombre: rawContact.nombre,
+          apellido: rawContact.apellido,
+          raw: rawContact.telefonoRaw,
+          normalized: phoneInfo.normalized,
+          displayNew: Phone.formatDisplayPhone(phoneInfo.normalized),
+          rule: phoneInfo.modificationSummary || 'Normalizado según reglas vigentes'
+        });
+      } else if (!phoneInfo.valid) {
+        auditCollector.invalid.push({
+          fileName: auditCollector.fileName,
+          excelRow: rawContact.excelRow,
+          nombre: rawContact.nombre,
+          apellido: rawContact.apellido,
+          raw: rawContact.telefonoRaw || '(vacío)',
+          reason: phoneInfo.reason || 'Formato no reconocido'
+        });
+      }
+    }
 
     return {
       id: 'c_' + uid + '_' + index,
@@ -449,8 +493,11 @@
 
     var addedCount = 0;
     var totalContacts = 0;
+    var validContacts = 0;
     var firstAddedName = '';
     var firstAddedRole = '';
+    var modifiedEntries = [];
+    var invalidEntries = [];
     var errors = [];
 
     var chain = Promise.resolve();
@@ -465,11 +512,17 @@
 
             var batchUid = Date.now() + '_' + fileIdx + '_' + Math.floor(Math.random() * 100000);
             var prevVariant = -1;
+            var fileAudit = {
+              fileName: result.fileName,
+              modified: [],
+              invalid: []
+            };
             var items = result.contacts.map(function (contact, idx) {
-              var item = buildContactItem(contact, idx, prevVariant, batchUid);
+              var item = buildContactItem(contact, idx, prevVariant, batchUid, fileAudit);
               prevVariant = item.variantIndex;
               return item;
             });
+            var fileValidCount = items.filter(function (it) { return it.phoneValid; }).length;
 
             var newBatch = {
               fileName: result.fileName,
@@ -489,6 +542,9 @@
                 if (Array.isArray(resp.queue)) state.queue = resp.queue;
                 addedCount += 1;
                 totalContacts += items.length;
+                validContacts += fileValidCount;
+                Array.prototype.push.apply(modifiedEntries, fileAudit.modified);
+                Array.prototype.push.apply(invalidEntries, fileAudit.invalid);
                 if (!firstAddedName) {
                   firstAddedName = result.fileName;
                   firstAddedRole = resp.addedBatch ? resp.addedBatch.queueRole : '';
@@ -499,6 +555,9 @@
             var addedLocal = enqueueBatchLocally(newBatch);
             addedCount += 1;
             totalContacts += items.length;
+            validContacts += fileValidCount;
+            Array.prototype.push.apply(modifiedEntries, fileAudit.modified);
+            Array.prototype.push.apply(invalidEntries, fileAudit.invalid);
             if (!firstAddedName) {
               firstAddedName = result.fileName;
               firstAddedRole = addedLocal.status === 'active' ? 'active' : 'queued';
@@ -518,12 +577,15 @@
         el.fileInput.value = '';
         if (addedCount > 0) {
           renderAll();
-          if (addedCount === 1) {
-            var suffix = firstAddedRole === 'active' ? ' en ejecución' : ' a la cola de espera';
-            showToast('Se agregó "' + firstAddedName + '"' + suffix + ' (' + totalContacts + ' contactos).');
-          } else {
-            showToast('Se sumaron ' + addedCount + ' archivos Excel a la cola (' + totalContacts + ' contactos).');
-          }
+          openUploadResultModal({
+            addedCount: addedCount,
+            totalContacts: totalContacts,
+            validContacts: validContacts,
+            firstAddedName: firstAddedName,
+            firstAddedRole: firstAddedRole,
+            modifiedEntries: modifiedEntries,
+            invalidEntries: invalidEntries
+          });
         }
         if (errors.length > 0) {
           showAlert('Algunos archivos no se pudieron cargar: ' + errors.join(' | '));
@@ -1339,7 +1401,216 @@
     });
   }
 
+  function closeUploadResultModal() {
+    if (!el.uploadResultModal) return;
+    el.uploadResultModal.classList.add('hidden');
+    currentUploadReport = null;
+  }
+
+  function renderUploadDiffTab(tabName) {
+    if (!currentUploadReport || !el.uploadDiffTbody) return;
+    var report = currentUploadReport;
+    var activeTab = tabName === 'invalid' && report.invalidEntries.length > 0
+      ? 'invalid'
+      : (report.modifiedEntries.length > 0 ? 'modified' : 'invalid');
+    report.activeTab = activeTab;
+
+    if (el.tabModifiedPhones) {
+      el.tabModifiedPhones.classList.toggle('active', activeTab === 'modified');
+    }
+    if (el.tabInvalidPhones) {
+      el.tabInvalidPhones.classList.toggle('active', activeTab === 'invalid');
+    }
+
+    if (activeTab === 'modified') {
+      el.uploadDiffHeading.textContent =
+        'Números erróneos encontrados y modificados mediante estandarización heurística (' + report.modifiedEntries.length + ')';
+      el.uploadDiffDesc.textContent =
+        'Conforme a las reglas establecidas de depuración y homologación telefónica (549 + característica + abonado), ante las irregularidades detectadas en el archivo original se procedió automáticamente a la reconversión de cada número para habilitar su envío por WhatsApp:';
+    } else {
+      el.uploadDiffHeading.textContent =
+        'Números irrecuperables detectados tras la validación algorítmica (' + report.invalidEntries.length + ')';
+      el.uploadDiffDesc.textContent =
+        'Los siguientes registros presentaban inconsistencias de formato que no pudieron ser reconvertidas según las reglas vigentes y quedaron marcados como teléfono inválido:';
+    }
+
+    el.uploadDiffTbody.innerHTML = '';
+    var rows = activeTab === 'modified' ? report.modifiedEntries : report.invalidEntries;
+    var multiFile = report.addedCount > 1;
+    var fragment = document.createDocumentFragment();
+
+    rows.forEach(function (entry) {
+      var tr = document.createElement('tr');
+
+      var tdInfo = document.createElement('td');
+      var nameDiv = document.createElement('div');
+      nameDiv.className = 'diff-contact-title';
+      var fullName = state.nameOrder === 'nombre_apellido'
+        ? ((entry.nombre || '') + ' ' + (entry.apellido || '')).trim()
+        : ((entry.apellido || '') + ' ' + (entry.nombre || '')).trim();
+      nameDiv.textContent = fullName || '(Sin nombre)';
+      tdInfo.appendChild(nameDiv);
+
+      var subDiv = document.createElement('div');
+      subDiv.className = 'diff-contact-sub';
+      subDiv.textContent = multiFile
+        ? (entry.fileName + ' · Fila #' + entry.excelRow)
+        : ('Fila Excel #' + entry.excelRow);
+      tdInfo.appendChild(subDiv);
+      tr.appendChild(tdInfo);
+
+      var tdOld = document.createElement('td');
+      var oldSpan = document.createElement('span');
+      oldSpan.className = 'diff-phone-old';
+      oldSpan.textContent = entry.raw || '(vacío)';
+      tdOld.appendChild(oldSpan);
+      tr.appendChild(tdOld);
+
+      var tdArrow = document.createElement('td');
+      tdArrow.className = 'col-arrow';
+      tdArrow.textContent = '→';
+      tr.appendChild(tdArrow);
+
+      var tdNew = document.createElement('td');
+      if (activeTab === 'modified') {
+        var newSpan = document.createElement('span');
+        newSpan.className = 'diff-phone-new';
+        newSpan.textContent = entry.normalized;
+        if (entry.displayNew && entry.displayNew !== entry.normalized) {
+          newSpan.title = entry.displayNew;
+        }
+        tdNew.appendChild(newSpan);
+
+        if (entry.rule) {
+          var ruleDiv = document.createElement('div');
+          ruleDiv.className = 'diff-rule-note';
+          ruleDiv.textContent = entry.rule;
+          tdNew.appendChild(ruleDiv);
+        }
+      } else {
+        var invSpan = document.createElement('span');
+        invSpan.className = 'diff-phone-invalid';
+        invSpan.textContent = 'No recuperable';
+        tdNew.appendChild(invSpan);
+
+        if (entry.reason) {
+          var reasonDiv = document.createElement('div');
+          reasonDiv.className = 'diff-rule-note';
+          reasonDiv.textContent = entry.reason;
+          tdNew.appendChild(reasonDiv);
+        }
+      }
+      tr.appendChild(tdNew);
+
+      fragment.appendChild(tr);
+    });
+
+    el.uploadDiffTbody.appendChild(fragment);
+    if (el.uploadDiffTableWrap) {
+      el.uploadDiffTableWrap.scrollTop = 0;
+    }
+  }
+
+  function openUploadResultModal(report) {
+    if (!el.uploadResultModal || !report) return;
+    currentUploadReport = report;
+
+    el.uploadModalTitle.textContent = 'Carga exitosa';
+    if (report.addedCount === 1) {
+      var roleText = report.firstAddedRole === 'active'
+        ? 'pasó a En ejecución'
+        : 'ingresó en la cola de espera';
+      el.uploadModalSubtitle.textContent =
+        'El archivo "' + report.firstAddedName + '" ' + roleText + ' con ' + report.totalContacts + ' contactos.';
+    } else {
+      el.uploadModalSubtitle.textContent =
+        'Se incorporaron ' + report.addedCount + ' archivos Excel a la cola con ' + report.totalContacts + ' contactos en total.';
+    }
+
+    el.uploadSummaryChips.innerHTML = '';
+    var chips = [
+      { cls: 'upload-chip upload-chip-ok', text: '✓ ' + report.totalContacts + ' contactos cargados' },
+      { cls: 'upload-chip upload-chip-ok', text: '✓ ' + report.validContacts + ' válidos para WhatsApp' }
+    ];
+    if (report.modifiedEntries.length > 0) {
+      chips.push({
+        cls: 'upload-chip upload-chip-mod',
+        text: '⚙ ' + report.modifiedEntries.length + (report.modifiedEntries.length === 1 ? ' número modificado' : ' números modificados')
+      });
+    }
+    if (report.invalidEntries.length > 0) {
+      chips.push({
+        cls: 'upload-chip upload-chip-err',
+        text: '⚠ ' + report.invalidEntries.length + (report.invalidEntries.length === 1 ? ' irrecuperable' : ' irrecuperables')
+      });
+    }
+    chips.forEach(function (c) {
+      var span = document.createElement('span');
+      span.className = c.cls;
+      span.textContent = c.text;
+      el.uploadSummaryChips.appendChild(span);
+    });
+
+    var hasModified = report.modifiedEntries.length > 0;
+    var hasInvalid = report.invalidEntries.length > 0;
+
+    if (!hasModified && !hasInvalid) {
+      el.uploadAllCleanBox.classList.remove('hidden');
+      el.uploadDiffNotice.classList.add('hidden');
+      el.uploadDiffTabs.classList.add('hidden');
+      el.uploadDiffTableWrap.classList.add('hidden');
+    } else {
+      el.uploadAllCleanBox.classList.add('hidden');
+      el.uploadDiffNotice.classList.remove('hidden');
+      el.uploadDiffTableWrap.classList.remove('hidden');
+
+      if (hasModified && hasInvalid) {
+        el.uploadDiffTabs.classList.remove('hidden');
+        el.tabModifiedCount.textContent = String(report.modifiedEntries.length);
+        el.tabInvalidCount.textContent = String(report.invalidEntries.length);
+      } else {
+        el.uploadDiffTabs.classList.add('hidden');
+      }
+
+      renderUploadDiffTab(hasModified ? 'modified' : 'invalid');
+    }
+
+    el.uploadResultModal.classList.remove('hidden');
+    if (el.btnAcceptUploadModal) {
+      el.btnAcceptUploadModal.focus();
+    }
+  }
+
   // Event listeners
+  if (el.btnCloseUploadModal) {
+    el.btnCloseUploadModal.addEventListener('click', closeUploadResultModal);
+  }
+  if (el.btnAcceptUploadModal) {
+    el.btnAcceptUploadModal.addEventListener('click', closeUploadResultModal);
+  }
+  if (el.tabModifiedPhones) {
+    el.tabModifiedPhones.addEventListener('click', function () {
+      renderUploadDiffTab('modified');
+    });
+  }
+  if (el.tabInvalidPhones) {
+    el.tabInvalidPhones.addEventListener('click', function () {
+      renderUploadDiffTab('invalid');
+    });
+  }
+  if (el.uploadResultModal) {
+    el.uploadResultModal.addEventListener('click', function (e) {
+      if (e.target === el.uploadResultModal) {
+        closeUploadResultModal();
+      }
+    });
+  }
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && el.uploadResultModal && !el.uploadResultModal.classList.contains('hidden')) {
+      closeUploadResultModal();
+    }
+  });
+
   if (el.btnSampleExcel) {
     el.btnSampleExcel.addEventListener('click', function () {
       Excel.downloadSampleExcel();
