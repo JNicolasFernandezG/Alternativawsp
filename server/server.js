@@ -116,10 +116,13 @@ const ASSET_MANIFEST = [
 
   { url: '/', file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
   { url: '/index.html', file: 'index.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
+  { url: '/cola', file: 'cola.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
+  { url: '/cola.html', file: 'cola.html', type: 'text/html; charset=utf-8', cache: 'no-store', isPublic: false },
   { url: '/js/templates.js', file: 'js/templates.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
   { url: '/js/phone.js', file: 'js/phone.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
   { url: '/js/excel.js', file: 'js/excel.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
   { url: '/js/app.js', file: 'js/app.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
+  { url: '/js/cola.js', file: 'js/cola.js', type: 'application/javascript; charset=utf-8', cache: 'private, no-cache', isPublic: false },
   { url: '/vendor/xlsx.full.min.js', file: 'vendor/xlsx.full.min.js', type: 'application/javascript; charset=utf-8', cache: 'private, max-age=604800', isPublic: false }
 ];
 
@@ -442,7 +445,7 @@ function sendAsset(req, res, asset) {
 }
 
 function wantsHtml(req, pathname) {
-  if (pathname === '/' || pathname === '/index.html') return true;
+  if (pathname === '/' || pathname === '/index.html' || pathname === '/cola' || pathname === '/cola.html') return true;
   const accept = String(req.headers.accept || '');
   return accept.includes('text/html');
 }
@@ -692,6 +695,36 @@ async function handleApiRequest(req, res, pathname) {
     if (!result.unchanged) {
       broadcastSse('state_refresh', {
         reason: 'batch_activated',
+        revision: result.revision,
+        activityEntry: result.activityEntry
+      });
+    }
+
+    return sendJson(res, 200, {
+      ok: true,
+      revision: result.revision,
+      batch: result.batch,
+      queue: result.queue,
+      activityEntry: result.activityEntry
+    });
+  }
+
+  if (pathname === '/api/batches/reorder' && req.method === 'POST') {
+    let body;
+    try {
+      body = await readJsonBody(req, 65536);
+    } catch (err) {
+      return sendEmpty(res, err && err.statusCode === 413 ? 413 : 400);
+    }
+
+    if (!body || !Array.isArray(body.orderedIds)) {
+      return sendJson(res, 400, { ok: false, error: 'Formato inválido (se espera orderedIds).' });
+    }
+
+    const result = store.reorderQueuedBatches(body.orderedIds);
+    if (!result.unchanged) {
+      broadcastSse('state_refresh', {
+        reason: 'batch_reordered',
         revision: result.revision,
         activityEntry: result.activityEntry
       });

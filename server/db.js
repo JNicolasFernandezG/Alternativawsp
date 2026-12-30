@@ -695,6 +695,73 @@ function createStore(dbPath) {
     });
   }
 
+  function reorderQueuedBatches(orderedIds) {
+    return runTransaction(() => {
+      const queued = stmtGetQueuedBatches.all();
+      if (queued.length <= 1) {
+        return {
+          unchanged: true,
+          revision: getRevision(),
+          batch: getActiveBatch(),
+          queue: getQueueSummary(),
+          activityEntry: null
+        };
+      }
+
+      const byId = new Map(queued.map((b) => [b.id, b]));
+      const seen = new Set();
+      const nextSequence = [];
+
+      if (Array.isArray(orderedIds)) {
+        for (const rawId of orderedIds) {
+          const id = Number.parseInt(rawId, 10);
+          if (byId.has(id) && !seen.has(id)) {
+            seen.add(id);
+            nextSequence.push(byId.get(id));
+          }
+        }
+      }
+
+      // Conservar de forma defensiva cualquier lote nuevo que no viniera en orderedIds
+      for (const b of queued) {
+        if (!seen.has(b.id)) {
+          seen.add(b.id);
+          nextSequence.push(b);
+        }
+      }
+
+      const changed = nextSequence.some((b, idx) => b.id !== queued[idx].id);
+      if (!changed) {
+        return {
+          unchanged: true,
+          revision: getRevision(),
+          batch: getActiveBatch(),
+          queue: getQueueSummary(),
+          activityEntry: null
+        };
+      }
+
+      const baseOrder = 100;
+      for (let i = 0; i < nextSequence.length; i++) {
+        stmtSetBatchOrder.run(baseOrder + i * 10, nextSequence[i].id);
+      }
+
+      const nextFirst = nextSequence[0];
+      const activityEntry = recordActivity(
+        'batch_reordered',
+        `Se actualizó el orden de la cola · Siguiente: "${nextFirst.file_name}"`
+      );
+      const revision = bumpRevision();
+
+      return {
+        revision,
+        batch: getActiveBatch(),
+        queue: getQueueSummary(),
+        activityEntry
+      };
+    });
+  }
+
   function clearCompletedBatches() {
     return runTransaction(() => {
       const res = stmtDeleteCompletedBatches.run();
@@ -1002,6 +1069,7 @@ function createStore(dbPath) {
     deleteBatch,
     activateBatch,
     moveBatchInQueue,
+    reorderQueuedBatches,
     clearCompletedBatches,
     clearBatch,
     updateItem,

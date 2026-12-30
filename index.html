@@ -29,6 +29,9 @@
         <button type="button" id="btnSampleExcel" class="btn btn-ghost">
           Descargar Excel de ejemplo
         </button>
+        <a href="cola.html" id="btnOpenQueuePage" class="btn btn-secondary">
+          Cola de lotes (<span id="queueNavCount">0</span>)
+        </a>
         <button type="button" id="btnOpenTemplates" class="btn btn-secondary">
           Variantes (<span id="variantCountBadge">100</span>)
         </button>
@@ -45,8 +48,8 @@
       <!-- Hidden file input shared by dropzone and add-to-queue buttons -->
       <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple hidden>
 
-      <!-- Excel queue panel (visible whenever at least 1 batch is loaded) -->
-      <section id="queueSection" class="queue-card hidden" aria-label="Cola de archivos Excel">
+      <!-- Compact Excel queue summary strip (full management lives in cola.html) -->
+      <section id="queueSection" class="queue-card queue-card-compact hidden" aria-label="Resumen de cola de archivos Excel">
         <div class="queue-header">
           <div class="queue-title-wrap">
             <h2>Cola de archivos Excel</h2>
@@ -54,12 +57,11 @@
           </div>
           <div class="queue-header-actions">
             <button type="button" id="btnAddToQueue" class="btn btn-whatsapp btn-sm">+ Agregar Excel</button>
-            <button type="button" id="btnClearCompleted" class="btn btn-ghost btn-sm hidden">Limpiar completados</button>
-            <button type="button" id="btnClearQueue" class="btn btn-danger-ghost btn-sm hidden">Vaciar cola</button>
+            <a href="cola.html" class="btn btn-secondary btn-sm">Gestionar cola y prioridades →</a>
           </div>
         </div>
 
-        <div class="queue-indicators">
+        <div class="queue-indicators queue-indicators-compact">
           <div class="queue-indicator indicator-active">
             <span class="indicator-label">
               <span class="indicator-dot indicator-dot-active" aria-hidden="true"></span>
@@ -81,12 +83,6 @@
             </span>
             <strong id="queueWaitingLabel" class="indicator-value">0 en espera</strong>
           </div>
-        </div>
-
-        <ul id="queueList" class="queue-list"></ul>
-
-        <div class="queue-drop-hint">
-          Tip: podés arrastrar y soltar uno o varios archivos <strong>.xlsx / .xls / .csv</strong> sobre este panel para sumarlos a la cola.
         </div>
       </section>
 

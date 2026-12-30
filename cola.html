@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Cola de lotes · Asistodo Generador wa.me</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="8" y1="6" x2="21" y2="6"></line>
+            <line x1="8" y1="12" x2="21" y2="12"></line>
+            <line x1="8" y1="18" x2="21" y2="18"></line>
+            <line x1="3" y1="6" x2="3.01" y2="6"></line>
+            <line x1="3" y1="12" x2="3.01" y2="12"></line>
+            <line x1="3" y1="18" x2="3.01" y2="18"></line>
+          </svg>
+        </div>
+        <div>
+          <h1>Asistodo · <span>Cola de lotes</span></h1>
+          <p class="subtitle">Visualizá los archivos Excel cargados, ordenalos según su importancia o eliminalos.</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="liveBadge" class="live-badge hidden" title="Sincronizado en tiempo real con el servidor">
+          <span class="live-dot" aria-hidden="true"></span>
+          <span id="liveBadgeText">En vivo</span>
+        </span>
+        <button type="button" id="btnAddExcel" class="btn btn-whatsapp">
+          + Agregar Excel
+        </button>
+        <a href="index.html" id="btnBackToMain" class="btn btn-secondary">
+          ← Volver a envíos
+        </a>
+        <button type="button" id="btnLogout" class="btn btn-danger-ghost hidden">
+          Cerrar sesión
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <div id="alertBanner" class="alert hidden" role="alert"></div>
+
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv" multiple hidden>
+
+      <!-- 3 indicadores principales de estado -->
+      <section class="queue-indicators queue-indicators-page" aria-label="Resumen de estado de la cola">
+        <div class="queue-indicator indicator-active">
+          <span class="indicator-label">
+            <span class="indicator-dot indicator-dot-active" aria-hidden="true"></span>
+            En ejecución
+          </span>
+          <strong id="indRunningValue" class="indicator-value">Ninguno</strong>
+          <span id="indRunningSub" class="indicator-sub">Sin lote activo</span>
+        </div>
+
+        <div class="queue-indicator indicator-next">
+          <span class="indicator-label">
+            <span class="indicator-dot indicator-dot-next" aria-hidden="true"></span>
+            Siguiente
+          </span>
+          <strong id="indNextValue" class="indicator-value">Sin siguiente</strong>
+          <span id="indNextSub" class="indicator-sub">No hay archivos esperando</span>
+        </div>
+
+        <div class="queue-indicator indicator-waiting">
+          <span class="indicator-label">
+            <span class="indicator-dot indicator-dot-waiting" aria-hidden="true"></span>
+            En cola de espera
+          </span>
+          <strong id="indWaitingValue" class="indicator-value">0 archivos</strong>
+          <span id="indWaitingSub" class="indicator-sub">Detrás del siguiente</span>
+        </div>
+      </section>
+
+      <!-- Estado vacío -->
+      <section id="emptyQueueCard" class="upload-card hidden">
+        <div id="emptyDropzone" class="dropzone" tabindex="0" role="button" aria-label="Seleccionar o arrastrar uno o varios archivos Excel">
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="12" y1="18" x2="12" y2="12"></line>
+              <polyline points="9 15 12 12 15 15"></polyline>
+            </svg>
+          </div>
+          <h2>No hay lotes cargados en la cola</h2>
+          <p>Arrastrá uno o varios archivos Excel acá o <span class="link-like">hacé clic para elegirlos</span></p>
+          <div class="dropzone-hints">
+            <span>Formatos: <strong>.xlsx</strong>, <strong>.xls</strong>, <strong>.csv</strong></span>
+            <span>El primero pasará a <strong>En ejecución</strong> y el resto quedará ordenado en la cola de espera.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tablero de gestión de lotes -->
+      <div id="queueBoard" class="queue-board hidden">
+        <!-- Sección 1: Lote en ejecución -->
+        <section class="queue-section-card" aria-label="Lote en ejecución">
+          <div class="queue-section-header">
+            <div class="queue-title-wrap">
+              <h2>Lote en ejecución</h2>
+              <span id="activeStatusChip" class="queue-badge queue-badge-active">● Activo</span>
+            </div>
+            <div class="queue-header-actions">
+              <button type="button" id="btnClearQueue" class="btn btn-danger-ghost btn-sm hidden">Vaciar toda la cola</button>
+            </div>
+          </div>
+          <div id="activeBatchContainer"></div>
+        </section>
+
+        <!-- Sección 2: Cola de espera (reordenable por importancia) -->
+        <section class="queue-section-card" aria-label="Cola de espera ordenada por importancia">
+          <div class="queue-section-header">
+            <div class="queue-title-wrap">
+              <h2>Cola de espera</h2>
+              <span id="waitingCountBadge" class="meta-chip">0 en espera</span>
+            </div>
+            <span class="queue-priority-hint">
+              Arrastrá desde <strong>⋮⋮</strong> o usá <strong>⇈ / ↑ / ↓</strong> para mover según importancia
+            </span>
+          </div>
+          <ul id="waitingQueueList" class="queue-list queue-list-full"></ul>
+          <div id="emptyWaitingState" class="queue-empty-inline hidden">
+            No hay lotes esperando en la cola. Podés sumar más archivos Excel abajo o desde <strong>+ Agregar Excel</strong>.
+          </div>
+        </section>
+
+        <!-- Sección 3: Lotes completados -->
+        <section id="completedSection" class="queue-section-card hidden" aria-label="Lotes completados">
+          <div class="queue-section-header">
+            <div class="queue-title-wrap">
+              <h2>Completados</h2>
+              <span id="completedCountBadge" class="meta-chip">0</span>
+            </div>
+            <div class="queue-header-actions">
+              <button type="button" id="btnClearCompleted" class="btn btn-ghost btn-sm">Limpiar completados</button>
+            </div>
+          </div>
+          <ul id="completedQueueList" class="queue-list queue-list-full"></ul>
+        </section>
+
+        <!-- Zona rápida para arrastrar o sumar más archivos Excel -->
+        <section id="queueDropbar" class="queue-dropbar" tabindex="0" role="button" aria-label="Agregar más archivos Excel a la cola">
+          <div>
+            <strong>+ Sumar más archivos Excel a la cola</strong>
+            <span>Arrastrá y soltá uno o varios <code>.xlsx</code>, <code>.xls</code> o <code>.csv</code> acá, o hacé clic para seleccionarlos.</span>
+          </div>
+          <span class="btn btn-secondary btn-sm">Elegir archivos</span>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="vendor/xlsx.full.min.js"></script>
+  <script src="js/templates.js"></script>
+  <script src="js/phone.js"></script>
+  <script src="js/excel.js"></script>
+  <script src="js/cola.js"></script>
+</body>
+</html>
